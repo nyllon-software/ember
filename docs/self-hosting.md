@@ -750,9 +750,11 @@ either provider, enters its settings and the From address Ember's email comes fr
 community's name unless it names another), and clicks **Save changes** directly on the page. Once
 saved, **Send me a test email** sends a test email to the administrator's own address to verify
 delivery, and **Stop sending email** clears the From address, stopping Ember from emailing anything
-until a From address is saved again (without forgetting a saved Resend API key). While Ember can't
-send email, Membership's Email domain, Invite by email and Memberful cards link directly to **Email**
-in Admin.
+until a From address is saved again (without forgetting a saved Resend API key). First-run setup also
+offers to configure email right after creating the administrator account (with **Not now** to skip).
+While Ember can't send email, a persistent notifications area at the top of Community settings warns
+administrators across every Admin tab — and Membership's Email domain, Invite by email and Memberful
+cards link directly to **Email** in Admin.
 
 With Resend, which sends 3,000 emails a month, at most 100 a day, for free, on Workers Free too:
 
@@ -1924,9 +1926,14 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   session that showed it, or Disconnect Memberful there, ends every link that session had shown until
   then, those an administrator showed of other people included, and the ones it shows from then on
   work. Its id travels in the address's fragment, which no log sees.
-- A file's address is signed and never expires: whoever has it can open the file until its message
-  is deleted, as with Active Storage's links. A bot is given the addresses of the files in its rooms,
-  with the messages its webhook is sent and those the bot API answers, so it can read them.
+- A file and its preview open only for someone signed in who's in the file's room, as Slack's do:
+  anyone else is sent to sign in, or finds nothing there, and a link taken elsewhere opens for nobody
+  else. A browser keeps a copy for up to an hour, for its own session alone, so someone taken out of a
+  room can still see a file their browser kept until then. Addresses from before this release, of the
+  form `/files/<key>/<signature>/<name>`, open nothing. A bot, which has no session, is given its rooms'
+  files at addresses of their own, with the messages its webhook is sent and those the bot API
+  answers, each with a key that opens that file alone, for as long as the bot's key, or its webhook's
+  in the room, would open the room, so an address the bot passes on gives nobody its key.
 - On the first upgrade to versioned bot keys, existing direct bot API keys are replaced, including
   for bots whose webhook has been removed. Copy each replacement from **Admin → Chat bots** into any
   integration that uses the direct key. Current room-scoped webhook callbacks keep working. Changing
@@ -1941,8 +1948,8 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   card there, and the bot is told who clicked, so a bot that should act only for some people has to
   check that itself. The room sends the button as the bot posted it, never what a browser says of it.
 - Workers Logs record each request's address, which for Campfire's bot API and the Slack-compatible
-  webhooks holds the bot's key and for the join link its code; Reset key and Regenerate join link are
-  the remedies if a log is shared, and
+  webhooks holds the bot's key, for a bot's file the file's key for it, and for the join link its code;
+  Reset key and Regenerate join link are the remedies if a log is shared, and
   `"logs": { "invocation_logs": false }` under `observability` in `wrangler.jsonc` drops the
   per-request record.
 - A new password takes at least 8 characters, at setup, on joining, in a profile or in a reset,

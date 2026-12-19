@@ -10,11 +10,13 @@ import {
   DELETED_PERSON_NAME,
   directRoomName,
   domainOfEmailAddress,
+  EMAIL_ADDRESS_NEEDED,
   EMAILS_PER_ADDRESS,
   EMAIL_LINKS_PER_NETWORK,
   emailSignUpLink,
   INVITATION_DAYS,
   invitationLink,
+  isEmailAddress,
   isReservedName,
   isRoomId,
   mailboxOf,
@@ -146,7 +148,7 @@ import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { directoryOf, TooSoon, tooSoonAfter, versionOf } from "./avatar-tokens";
 import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
-import { botKeyOf, directBotToken, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
+import { botFileTokenOf, botKeyOf, directBotToken, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
 import {
   alreadyAMemberEmail,
@@ -602,7 +604,7 @@ const accountOf = (
 type AssistantAccount = Pick<JoinableAccount, "assistant" | "assistantMost" | "assistantInstructions" | "assistantPromptTemplate" | "assistantWelcomes">;
 
 /** Ember AI as the AI assistant tab shows `account`'s to administrators, but for @ember's avatar, or null while it's off. */
-const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate, assistantWelcomes }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar"> | null =>
+const assistantSettingsOf = ({ assistant, assistantMost, assistantInstructions, assistantPromptTemplate, assistantWelcomes }: AssistantAccount): Omit<AssistantSettings, "avatarUrl" | "avatar" | "avatarResized"> | null =>
   assistant && {
     accountId: assistant.accountId,
     model: assistant.model,
@@ -1061,6 +1063,15 @@ function send(ws: WebSocket, frame: WorkspaceServerFrame): void {
 const meOf = ({ user, administrator, theme }: StoredSession): Me => ({ ...user, administrator, ...(theme && { theme }) });
 
 /** Logs why @ember couldn't welcome someone who joined, which leaves their joining as it is. */
+/** How the log names each way of signing in elsewhere. */
+const WAY_NAMES: Record<SignInElsewhere, string> = { memberful: "Memberful", sso: "single sign-on" };
+
+/** Logs why a Memberful code signed nobody in, before the sign-in sees it, and answers `outcome`. */
+function codeRefused<Outcome extends MemberfulCodeOutcome>(why: string, outcome: Outcome): Outcome {
+  console.warn(`Signing in with a Memberful code refused: ${why}`);
+  return outcome;
+}
+
 const welcomeFailed = (error: unknown) => console.error("Could not have @ember welcome someone who joined", error);
 
 /** Whether someone or a bot named `name` takes @ember's name by being renamed `rename`, which they can't, unless it was theirs already (`isReservedName`). */
@@ -2455,7 +2466,7 @@ export class Workspace extends DurableObject<Env> {
    */
   async changeAssistantSettings(
     credentials: Credentials,
-    { model, instructions, promptTemplate, welcomes, ...levels }: AssistantChanges,
+    { model, instructions, promptTemplate, welcomes, avatarInvertDark, ...levels }: AssistantChanges,
   ): Promise<{ assistant: AssistantSettings } | "off" | "not listed" | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       if (!account.assistant) return "off";
@@ -2463,7 +2474,18 @@ export class Workspace extends DurableObject<Env> {
       if (chosen === undefined) return "not listed";
       const asked = chosen && { accountId: account.assistant.accountId, model: chosen.id, format: chosen.format };
       const assistant = asked ? { ...account.assistant, ...asked, ...webToolsKept(account.assistant, asked, new Date().toISOString()) } : account.assistant;
-      return this.storeAssistant(account, assistant, { ...account.assistantMost, ...levels }, instructions, promptTemplate, welcomes);
+      if (avatarInvertDark !== undefined) {
+        const ember = (await this.store.personWithAvatar(ASSISTANT_ID))!;
+        const next = ember.avatar?.variant != null && avatarInvertDark;
+        if (next !== ember.avatarInvertDark) {
+          await this.store.changeAvatarInvertDark(ASSISTANT_ID, next, new Date().toISOString());
+          await this.publishPerson(ASSISTANT_ID);
+        }
+      }
+      const accountChanges = model !== undefined || instructions !== undefined || promptTemplate !== undefined || welcomes !== undefined || Object.keys(levels).length > 0;
+      return accountChanges
+        ? this.storeAssistant(account, assistant, { ...account.assistantMost, ...levels }, instructions, promptTemplate, welcomes)
+        : { assistant: (await this.assistantSettings(account))! };
     });
   }
 
@@ -2567,7 +2589,7 @@ export class Workspace extends DurableObject<Env> {
    * it had, and everyone's workspace sockets hear of the change, which gives @ember's avatar a new address.
    * The avatar stays while Ember AI is off, as @ember's messages do.
    */
-  async changeAssistantAvatar(credentials: Credentials, avatar: StoredPicture | null): Promise<{ assistant: AssistantSettings } | "off" | "forbidden" | null> {
+  async changeAssistantAvatar(credentials: Credentials, avatar: StoredPicture | null, invertDark = false): Promise<{ assistant: AssistantSettings } | "off" | "forbidden" | null> {
     return this.inALaterSecond(() =>
       this.administerAccount(credentials, async (account) => {
         if (!account.assistant) return "off";
@@ -2579,7 +2601,7 @@ export class Workspace extends DurableObject<Env> {
           const now = Date.now();
           const tooSoon = tooSoonAfter(ember.updatedAt, now);
           if (tooSoon) return tooSoon;
-          await this.store.changeAvatar(ASSISTANT_ID, avatar, previous, new Date(now).toISOString(), now);
+          await this.store.changeAvatar(ASSISTANT_ID, avatar, previous, new Date(now).toISOString(), now, avatar ? avatar.variant !== null && invertDark : undefined);
           if (previous) await this.wakeAt(now);
           await this.publishPerson(ASSISTANT_ID);
         }
@@ -2598,7 +2620,13 @@ export class Workspace extends DurableObject<Env> {
     const ember = await this.store.personWithAvatar(ASSISTANT_ID);
     if (!ember) throw new Error("Ember AI is on without @ember");
     const { avatarUrl } = await this.directoryUser(ember);
-    return { ...settings, avatarUrl, avatar: ember.avatar !== null };
+    return {
+      ...settings,
+      avatarUrl,
+      avatar: ember.avatar !== null,
+      avatarResized: ember.avatar?.variant != null,
+      ...(ember.avatarInvertDark && { avatarInvertDark: true as const }),
+    };
   }
 
   /**
@@ -2703,6 +2731,7 @@ export class Workspace extends DurableObject<Env> {
     const from = fromOf(account);
     if (!from) return { status: 422, refusal: NO_EMAIL_FROM };
     if (!person?.emailAddress) return { status: 422, refusal: NO_EMAIL_ADDRESS };
+    if (!isEmailAddress(person.emailAddress)) return { status: 422, refusal: EMAIL_ADDRESS_NEEDED };
     const refusal = await sendEmail(sender, from, testEmail(person.emailAddress, account.name, origin, emailBrandingOf(account, origin)));
     return refusal === null ? { to: person.emailAddress } : { status: 502, refusal };
   }
@@ -3355,7 +3384,10 @@ export class Workspace extends DurableObject<Env> {
       // it would sign them in to a password reset, and keep its owner from joining with it. Someone here
       // with it still signs in with their password, as with one it verified.
       const unverified = member.emailVerified === false && member.emailAddress !== null;
-      if (unverified && (await this.store.hasEmailAddress(member.emailAddress!))) return "taken";
+      if (unverified && (await this.store.hasEmailAddress(member.emailAddress!))) {
+        console.warn(`Signing in with ${WAY_NAMES[via]} refused: someone here has the address, which the account there doesn't say it verified`);
+        return "taken";
+      }
       const person = { ...session.user, username: await this.firstFreeUsername(name, free), emailAddress: unverified ? null : member.emailAddress };
       let welcomed: DirectRoom[];
       try {
@@ -3363,7 +3395,11 @@ export class Workspace extends DurableObject<Env> {
         const welcomes = await this.welcomes();
         welcomed = await this.store.createLinkedMember(person, linkedAccountOf(issuer, member), via, readAt, welcomes, session.id, tokenDigest, client, now, kept, await this.joinLinesEverywhere());
       } catch (error) {
-        if (member.emailAddress !== null && (await this.store.hasEmailAddress(member.emailAddress))) return "taken";
+        if (member.emailAddress !== null && (await this.store.hasEmailAddress(member.emailAddress))) {
+          const why = (await this.whyLinkingSkipped(via, member)) ?? (await this.store.whyEmailUnlinked(member.emailAddress, issuer)) ?? "nobody has it whatever its case";
+          console.warn(`Signing in with ${WAY_NAMES[via]} refused: someone here has the address, and it wasn't linked to them, as ${why}`);
+          return "taken";
+        }
         throw error;
       }
       // For the join lines it queued.
@@ -3390,6 +3426,13 @@ export class Workspace extends DurableObject<Env> {
       const username = number === 1 ? start : `${start}${number}`;
       if (!taken.has(username) && !isReservedName(username) && free(username)) return username;
     }
+    return null;
+  }
+
+  /** Why signing in with `via` didn't try to link `member` by their email address (`linkVerifiedEmail`), for the log, or null if it tried. */
+  private async whyLinkingSkipped(via: SignInElsewhere, member: MemberElsewhere): Promise<string | null> {
+    if (!member.emailVerified) return `${WAY_NAMES[via]} didn't say the address was verified, so linking by it wasn't tried`;
+    if (via === "sso" && !(await this.ssoProvider())?.linksVerifiedEmails) return "the Single sign-on card doesn't link accounts by verified addresses, so linking by it wasn't tried";
     return null;
   }
 
@@ -3821,9 +3864,8 @@ export class Workspace extends DurableObject<Env> {
   private async notifyPasswordChanged(emailAddresses: ReadonlyArray<string | null>, origin?: string): Promise<void> {
     const seen = new Set<string>();
     const recipients: string[] = [];
-    for (const raw of emailAddresses) {
-      const address = raw?.trim();
-      if (!address) continue;
+    for (const address of emailAddresses) {
+      if (!address || !isEmailAddress(address)) continue;
       const key = asStored(address);
       if (seen.has(key)) continue;
       seen.add(key);
@@ -3869,7 +3911,7 @@ export class Workspace extends DurableObject<Env> {
     if (!account || !sending) return "unsendable";
     if (limited && !this.passwordResetAsks.attempt(ip)) return "limited";
     const target = await this.store.passwordResetTarget(emailAddress);
-    if (target) {
+    if (target && isEmailAddress(target.emailAddress)) {
       const branding = emailBrandingOf(account, origin);
       const pending = { cancelled: false };
       const queued = this.emailInTurn(
@@ -4029,7 +4071,7 @@ export class Workspace extends DurableObject<Env> {
     if (limited && !this.memberfulCodeAsks.attempt(ip)) return "limited";
     const email = memberfulCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulCode(kept);
-    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to sign in with Memberful");
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep, "to sign in with"), "Could not email a code to sign in with Memberful");
     return "asked";
   }
 
@@ -4047,18 +4089,29 @@ export class Workspace extends DurableObject<Env> {
     api: MemberfulApi,
     sending: { sender: Sender; from: Mailbox },
     keep: (code: SavedMemberfulCode) => Promise<void>,
+    purpose: "to sign in with" | "to connect an account with",
   ): Promise<void> {
     // Counting is left until Memberful finds a member, so an address nobody there has writes nothing.
-    if ((await this.store.emailRequestsOf(emailAddress, new Date(Date.now() - EMAIL_ASK_WINDOW_MS).toISOString())) >= EMAILS_PER_ADDRESS) return;
+    if ((await this.store.emailRequestsOf(emailAddress, new Date(Date.now() - EMAIL_ASK_WINDOW_MS).toISOString())) >= EMAILS_PER_ADDRESS) {
+      return console.warn(`Emailed no Memberful code ${purpose}: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
+    }
     const member = await this.memberfulMemberWith(api, emailAddress);
-    if (member === null || member === "nobody") return;
+    if (member === null) return console.warn(`Emailed no Memberful code ${purpose}: Memberful couldn't be asked who has the address`);
+    if (member === "nobody") return console.log(`Emailed no Memberful code ${purpose}: no member of the Memberful site has the address`);
     const now = Date.now();
     const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
     // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
-    if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(emailAddress, countedSince);
-    if ((await sendEmail(sending.sender, sending.from, email)) !== null) return this.store.uncountEmailRequest(emailAddress, countedSince);
+    if (count > EMAILS_PER_ADDRESS) {
+      console.warn(`Emailed no Memberful code ${purpose}: the address has been emailed ${EMAILS_PER_ADDRESS} times this hour`);
+      return this.store.uncountEmailRequest(emailAddress, countedSince);
+    }
+    if ((await sendEmail(sending.sender, sending.from, email)) !== null) {
+      console.warn(`Emailed no Memberful code ${purpose}: the email provider refused it`);
+      return this.store.uncountEmailRequest(emailAddress, countedSince);
+    }
     const [createdAt, expiresAt] = [new Date(now).toISOString(), new Date(now + MEMBERFUL_CODE_MS).toISOString()];
     await keep({ emailAddress, codeDigest, site: api.site, createdAt, expiresAt });
+    console.log(`Emailed a Memberful code ${purpose}`);
   }
 
   /**
@@ -4075,14 +4128,15 @@ export class Workspace extends DurableObject<Env> {
   async signInWithMemberfulCode(ip: string, emailAddress: string, codeDigest: string, api: MemberfulApi, tokenDigest: string, client: Client): Promise<MemberfulCodeOutcome> {
     if (!this.signInAttempts.attempt(ip)) return "limited";
     const kept = await this.store.tryMemberfulCode(emailAddress, new Date().toISOString());
-    if (kept === null || !(await isToken(codeDigest, kept.codeDigest))) return "wrong";
-    if (kept.site !== api.site) return "failed";
+    if (kept === null) return codeRefused("no code is waiting for the address, or it expired or was tried too often", "wrong");
+    if (!(await isToken(codeDigest, kept.codeDigest))) return codeRefused("the code isn't the one emailed", "wrong");
+    if (kept.site !== api.site) return codeRefused("the code was emailed for another Memberful site", "failed");
     // What Memberful says of the member is as of now, as signing in on its page reads it once it began.
     const readAt = Date.now();
     const member = await this.memberfulMemberWith(api, emailAddress);
-    if (member === null) return "unchecked";
-    if (!(await this.store.spendMemberfulCode(emailAddress, codeDigest, new Date().toISOString()))) return "wrong";
-    if (member === "nobody") return "nobody";
+    if (member === null) return codeRefused("Memberful couldn't be asked who has the address", "unchecked");
+    if (!(await this.store.spendMemberfulCode(emailAddress, codeDigest, new Date().toISOString()))) return codeRefused("the code was spent meanwhile", "wrong");
+    if (member === "nobody") return codeRefused("no member of the Memberful site has the address now", "nobody");
     // The code proves the address is theirs, which Memberful's word alone doesn't.
     return this.signInElsewhere("memberful", api.site, { ...member, emailVerified: true }, readAt, tokenDigest, client, NOTHING_KEPT);
   }
@@ -4111,7 +4165,7 @@ export class Workspace extends DurableObject<Env> {
     const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code, emailBrandingOf(account, origin));
     // Kept for them only while their password is the one that checked out, as a connection started on Memberful's page is.
     const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulConnectionCode({ ...kept, ...connecting });
-    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to connect Memberful");
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep, "to connect an account with"), "Could not email a code to connect Memberful");
     return "asked";
   }
 
@@ -4813,6 +4867,15 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Whether the person `credentials` signs in is in room `roomId`, for a file of the room they open, as
+   * its messages are theirs to read only then, or null without a valid session.
+   */
+  async isInRoom(credentials: Credentials, roomId: RoomId): Promise<boolean | null> {
+    const user = await this.authenticate(credentials);
+    return user && (await this.store.isMember(roomId, user.id));
+  }
+
+  /**
    * Makes the active person `userId` an administrator or a member as the person `credentials` signs in,
    * answering them as the people directory then lists them: "forbidden" unless that's an administrator,
    * "not found" unless `userId` is someone active, or null without a valid session. A null `role`
@@ -4874,10 +4937,10 @@ export class Workspace extends DurableObject<Env> {
    * their sessions end, and their sockets close for good: here at once, and in every room they're in
    * through the outbox. Everyone's workspace sockets hear of it.
    */
-  private async deactivate({ id, name, username, bio, website, role, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
+  private async deactivate({ id, name, username, bio, website, role, avatarInvertDark, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
     const now = Date.now();
     const removedAt = new Date(now).toISOString();
-    const removed = await this.directoryUser({ id, name, username, bio, website, role, status: "deactivated", updatedAt: removedAt, agent, keptFor, pausedUntil: null });
+    const removed = await this.directoryUser({ id, name, username, bio, website, role, status: "deactivated", updatedAt: removedAt, avatarInvertDark, agent, keptFor, pausedUntil: null });
     // As when resetting a password, until the database says it queued nothing.
     let queued = true;
     try {
@@ -4969,6 +5032,7 @@ export class Workspace extends DurableObject<Env> {
           role: "member",
           status: "deactivated",
           updatedAt: deletedAt,
+          avatarInvertDark: false,
           agent: false,
           keptFor: null,
           pausedUntil: null,
@@ -5023,14 +5087,17 @@ export class Workspace extends DurableObject<Env> {
    * that's an administrator, "agent's name" for a name that's an agent's (`takesAgentsName`), or null
    * without a valid session.
    */
-  async createBot(credentials: Credentials, { name, webhookUrl, rooms }: NewBot, avatar: StoredPicture | null): Promise<BotSettings | "forbidden" | "agent's name" | null> {
+  async createBot(credentials: Credentials, { name, webhookUrl, rooms, avatarInvertDark }: NewBot, avatar: StoredPicture | null): Promise<BotSettings | "forbidden" | "agent's name" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.oneAtATime(async () => {
       if (!(await this.store.isAdministrator(user.id))) return "forbidden";
       if (await this.takesAgentsName(null, name)) return "agent's name";
       const id = sortableId();
-      await this.store.createBot({ id, name, token: newBotToken(), webhookUrl: webhookUrl || null, avatar, rooms: rooms ?? null }, new Date().toISOString());
+      await this.store.createBot(
+        { id, name, token: newBotToken(), webhookUrl: webhookUrl || null, avatar, avatarInvertDark: Boolean(avatar?.variant && avatarInvertDark), rooms: rooms ?? null },
+        new Date().toISOString(),
+      );
       await this.publishPerson(id);
       return (await this.botSettings(id))!;
     });
@@ -5046,7 +5113,7 @@ export class Workspace extends DurableObject<Env> {
    * (`closingSockets`). Answers it as its edit page then shows it: "forbidden" unless that's an
    * administrator, "not found" unless `botId` is an active bot, "name reserved" for a new name that's
    * @ember's, and "agent's name" for one that's an agent's, unless it was the bot's before, or null
-   * without a valid session. Everyone's workspace sockets hear of a new name or avatar.
+   * without a valid session. Everyone's workspace sockets hear of a new name, avatar or dark-mode inversion.
    */
   async changeBot(
     credentials: Credentials,
@@ -5066,17 +5133,27 @@ export class Workspace extends DurableObject<Env> {
         const now = Date.now();
         const tooSoon = avatar && tooSoonAfter(bot.updatedAt, now);
         if (tooSoon) return tooSoon;
-        const previous = avatar && ((await this.store.avatarOwner(botId))?.avatar?.key ?? null);
+        const previous = avatar ? (bot.avatar?.key ?? null) : null;
+        const hasVariant = avatar ? avatar.variant !== null : bot.avatar?.variant != null;
+        const nextInvert =
+          changes.avatarInvertDark !== undefined
+            ? hasVariant && changes.avatarInvertDark
+            : avatar && !hasVariant
+              ? false
+              : bot.avatarInvertDark;
+        const avatarInvertDark = nextInvert === bot.avatarInvertDark ? undefined : nextInvert;
         // As when signing out, until the database says it queued nothing.
         let queued = Boolean(changes.rooms);
         try {
-          queued = await this.store.changeBot(botId, changes, CloseCode.Reconnect, now, new Date(now).toISOString(), avatar && { avatar, previous, dueAt: now });
+          queued = await this.store.changeBot(botId, { ...changes, avatarInvertDark }, CloseCode.Reconnect, now, new Date(now).toISOString(), avatar && { avatar, previous, dueAt: now });
         } finally {
           if (queued) await this.revocationsQueued(now);
         }
         if (previous) await this.wakeAt(now);
         const changed = (await this.store.activeBot(botId))!;
-        if (changed.name !== bot.name || avatar) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
+        if (changed.name !== bot.name || avatar || changed.avatarInvertDark !== bot.avatarInvertDark) {
+          this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
+        }
         return this.shownBotSettings(changed);
       }),
     );
@@ -5130,9 +5207,9 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** A bot as its edit page shows it to administrators. */
-  private async shownBotSettings(bot: StoredBotSettings): Promise<BotSettings> {
+  private async shownBotSettings({ avatar, webhookUrl, pickedRooms, ...bot }: StoredBotSettings): Promise<BotSettings> {
     const [shown] = await this.shownBots([bot]);
-    return { ...shown!, webhookUrl: bot.webhookUrl, pickedRooms: bot.pickedRooms };
+    return { ...shown!, webhookUrl, pickedRooms, avatar: avatar !== null, avatarResized: avatar?.variant != null };
   }
 
   /**
@@ -5229,7 +5306,10 @@ export class Workspace extends DurableObject<Env> {
       if ((await this.store.namesInUse(null)).some((name) => sameName(name, agent.name))) return "name taken";
       const id = sortableId();
       const setup = setupOf({ ...agent, promptTemplate: agent.promptTemplate ?? null, levels: { thinking: agent.thinking, length: agent.length } }, asked);
-      await this.store.createAgent({ id, name: agent.name, access: agent.access ?? "everyone", rooms: agent.rooms, avatar, createdBy: user.id, ...setup }, new Date().toISOString());
+      await this.store.createAgent(
+        { id, name: agent.name, access: agent.access ?? "everyone", rooms: agent.rooms, avatar, avatarInvertDark: Boolean(avatar?.variant && agent.avatarInvertDark), createdBy: user.id, ...setup },
+        new Date().toISOString(),
+      );
       await this.publishPerson(id);
       return this.shownAgentSettings((await this.store.activeAgent(id))!);
     });
@@ -5241,15 +5321,16 @@ export class Workspace extends DurableObject<Env> {
    * changed at `asked.changedAt`, and gives it `avatar.picture`, which R2 has stored under a key
    * `reservePicture` reserved, or takes away the one it was given, for null, as `changeAvatar` gives
    * someone theirs. It records who changed it, and when, once anything did, and the workspace sockets of
-   * everyone the people directory lists it to hear of a new name or avatar, or of who can ask it now
-   * (`publish`): once only administrators' direct messages reach it, it leaves every room, whatever rooms
-   * `changes` picks, and everyone else's sockets hear that it has gone. Everyone in a room whose settings
-   * picked it for its conversation hears of the room once its rooms or who can ask it change, which say
-   * whether it can be in it (`tellOfListeners`). Answers it as its page then shows it: "off" while Ember
-   * AI is off, "changed" once the agent was changed since its model was asked, or it needs asking now,
-   * "set up again" once Ember AI asks AI Gateway through another account or API token than the model was
-   * asked through, "name taken" for a name someone else uses (`namesInUse`), "not found" unless `agentId`
-   * is an agent's, "forbidden" unless that's an administrator, or null without a valid session.
+   * everyone the people directory lists it to hear of a new name, avatar or dark-mode inversion, or of
+   * who can ask it now (`publish`): once only administrators' direct messages reach it, it leaves every
+   * room, whatever rooms `changes` picks, and everyone else's sockets hear that it has gone. Everyone in
+   * a room whose settings picked it for its conversation hears of the room once its rooms or who can ask
+   * it change, which say whether it can be in it (`tellOfListeners`). Answers it as its page then shows
+   * it: "off" while Ember AI is off, "changed" once the agent was changed since its model was asked, or
+   * it needs asking now, "set up again" once Ember AI asks AI Gateway through another account or API token
+   * than the model was asked through, "name taken" for a name someone else uses (`namesInUse`), "not found"
+   * unless `agentId` is an agent's, "forbidden" unless that's an administrator, or null without a valid
+   * session.
    */
   async changeAgent(
     credentials: Credentials,
@@ -5276,16 +5357,28 @@ export class Workspace extends DurableObject<Env> {
         const rooms = inNoRoom || changes.rooms === undefined || sameRooms(agent.rooms, changes.rooms) ? undefined : changes.rooms;
         // Taking away an avatar that isn't there changes nothing.
         const picture = avatar && (avatar.picture !== null || agent.avatar !== null) ? avatar.picture : undefined;
-        if (name === undefined && access === undefined && rooms === undefined && picture === undefined && sameSetup(setup, agent)) return this.shownAgentSettings(agent);
+        const hasVariant = picture !== undefined ? picture?.variant != null : agent.avatar?.variant != null;
+        const nextInvert =
+          picture === null
+            ? false
+            : changes.avatarInvertDark !== undefined
+              ? hasVariant && changes.avatarInvertDark
+              : picture !== undefined && !hasVariant
+                ? false
+                : agent.avatarInvertDark;
+        const avatarInvertDark = nextInvert === agent.avatarInvertDark ? undefined : nextInvert;
+        if (name === undefined && access === undefined && rooms === undefined && picture === undefined && avatarInvertDark === undefined && sameSetup(setup, agent)) {
+          return this.shownAgentSettings(agent);
+        }
         const now = Date.now();
         const tooSoon = picture !== undefined && tooSoonAfter(agent.updatedAt, now);
         if (tooSoon) return tooSoon;
         const previous = picture === undefined ? null : (agent.avatar?.key ?? null);
         const pictured = picture === undefined ? undefined : { avatar: picture, previous, dueAt: now };
-        await this.store.changeAgent(agentId, { name, setup, access, rooms, avatar: pictured, changedBy: user.id }, new Date(now).toISOString());
+        await this.store.changeAgent(agentId, { name, setup, access, rooms, avatar: pictured, avatarInvertDark, changedBy: user.id }, new Date(now).toISOString());
         if (previous) await this.wakeAt(now);
         if (access === "admin-dms") this.tellAllBut(await this.store.administratorIds(), { type: "user.gone", userId: agentId });
-        if (name !== undefined || picture !== undefined || access !== undefined) await this.publishPerson(agentId);
+        if (name !== undefined || picture !== undefined || access !== undefined || avatarInvertDark !== undefined) await this.publishPerson(agentId);
         if (access !== undefined || rooms !== undefined) await this.tellOfListeners(agentId);
         return this.shownAgentSettings((await this.store.activeAgent(agentId))!);
       }),
@@ -5939,7 +6032,7 @@ export class Workspace extends DurableObject<Env> {
   /** An agent as its page shows it to administrators, with its avatar's address. */
   private async shownAgentSettings({ avatar, ...agent }: StoredAgentSettings): Promise<AgentSettings> {
     const [shown] = await directoryOf([agent], this.env.SESSION_SECRET);
-    return { ...shown!, avatar: avatar !== null };
+    return { ...shown!, avatar: avatar !== null, avatarResized: avatar?.variant != null };
   }
 
   /**
@@ -6082,8 +6175,8 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
-  private async directoryUser({ id, name, username, bio, website, role, status, updatedAt, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
-    return (await directoryOf([{ id, name, username, bio, website, role, status, updatedAt, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
+  private async directoryUser({ id, name, username, bio, website, role, status, updatedAt, avatarInvertDark, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, website, role, status, updatedAt, avatarInvertDark, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
   }
 
   /** The profile of the person `credentials` signs in, or null without a valid session. */
@@ -6689,6 +6782,25 @@ export class Workspace extends DurableObject<Env> {
   /** Whether `token` is the one a delivery to the webhook of the bot `found` gives it in room `roomId`, as the webhook is now. */
   private async isWebhookToken(token: string, roomId: RoomId, { bot, token: own, webhook }: BotKey): Promise<boolean> {
     return webhook !== null && isBotToken(token, await webhookTokenOf(this.env.SESSION_SECRET, roomId, bot.id, { token: own, ...webhook }));
+  }
+
+  /**
+   * Whether the active bot `botId` opens file `fileKey` of room `roomId` with `fileToken` in its key's
+   * place: true when the token is the one `botFileTokenOf` makes of the file from the bot's token now, or
+   * from the one its webhook's deliveries give it in the room now, and it's in the room, false when it
+   * isn't in the room, and null when the token is neither, so a file's address stops working with the
+   * key it was given with.
+   */
+  async botOpensFile(botId: UserId, fileToken: string, roomId: RoomId, fileKey: string): Promise<boolean | null> {
+    const found = await this.store.activeBotKey(botId, roomId);
+    if (!found) return null;
+    const secret = this.env.SESSION_SECRET;
+    const { token, webhook } = found;
+    const tokens = [await directBotToken(secret, botId, token), webhook && (await webhookTokenOf(secret, roomId, botId, { token, ...webhook }))];
+    for (const given of tokens) {
+      if (given && isBotToken(fileToken, await botFileTokenOf(secret, roomId, fileKey, botId, given))) return found.member;
+    }
+    return null;
   }
 
   /**
