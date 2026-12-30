@@ -487,6 +487,52 @@ describe("createNodeServer", () => {
     expect(rootEncodedTraversal.raw).not.toContain("run_worker_first");
   }, 20_000);
 
+  it.each([
+    ["at once, by its Content-Length", true],
+    ["partway, once too much has arrived", false],
+  ])("answers a body that's too large %s, and closes only once the client has sent the rest", async (_when, sized) => {
+    const server = trackServer(
+      await createNodeServer({ port: 0, hostOptions: { vars: { DISABLE_SSL: "1", EMBER_GUEST_SIGN_IN: "true" } } }),
+    );
+    const cookie = await signInGuest(server.url, "Uploader");
+    const { hostname, port } = new URL(server.url);
+    const part = "x".repeat(1_200_000);
+    const framed = sized ? part : `${part.length.toString(16)}\r\n${part}\r\n`;
+
+    const socket = net.connect(Number(port), hostname);
+    let received = "";
+    let failed: Error | null = null;
+    let ended = false;
+    socket.on("data", (chunk) => (received += chunk.toString()));
+    socket.on("error", (error) => (failed = error));
+    socket.on("end", () => (ended = true));
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    socket.write(
+      [
+        "POST /api/rooms HTTP/1.1",
+        `Host: ${hostname}:${port}`,
+        `Origin: ${server.url}`,
+        "Sec-Fetch-Site: same-origin",
+        "Content-Type: application/json",
+        `Cookie: ${cookie}`,
+        sized ? `Content-Length: ${part.length * 2}` : "Transfer-Encoding: chunked",
+        "\r\n",
+      ].join("\r\n") + framed,
+    );
+    await vi.waitFor(() => expect(received).toMatch(/^HTTP\/1\.1 413 /), { timeout: 3_000 });
+
+    // Closed now, the connection would be reset by what the client has yet to send.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect([ended, failed]).toEqual([false, null]);
+    const sentAt = Date.now();
+    socket.write(sized ? framed : `${framed}0\r\n\r\n`);
+    await closed;
+    expect(failed).toBeNull();
+    expect(received).toMatch(/connection: close/i);
+    // The rest arriving closes it, rather than the wait running out.
+    expect(Date.now() - sentAt).toBeLessThan(3_000);
+  });
+
   it("streams 2 MiB uploads, serves 206 single/multi-range + 304, and handles early 413/411 without poisoning keep-alive", async () => {
     const server = trackServer(
       await createNodeServer({
