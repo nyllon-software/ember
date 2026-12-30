@@ -146,7 +146,7 @@ import { eachAtMost, ROOMS_AT_ONCE } from "./at-once";
 import { directoryOf, TooSoon, tooSoonAfter, versionOf } from "./avatar-tokens";
 import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
-import { botFileTokenOf, botKeyOf, directBotToken, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
+import { botFileTokenOf, botKeyOf, directBotToken, isBotToken, newBotToken, webhookSigningSecretOf, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
 import {
   alreadyAMemberEmail,
@@ -253,6 +253,7 @@ import {
   type StoredApp,
   type StoredAppRead,
   type AgentToolPicks,
+  type BotWebhook,
   type ChangedPicks,
   type ChosenSection,
   type StoredToolPick,
@@ -905,12 +906,14 @@ export interface BotKeyAccess extends BotAccess {
 
 /**
  * What the Workspace says about the webhook of a bot it found active in a room, as a delivery to it runs:
- * the URL it delivers to, and the key the delivery gives the bot in the room's address, which is the
- * webhook's own, never the bot's (`webhookTokenOf`).
+ * the URL it delivers to, the key the delivery gives the bot in the room's address, which is the
+ * webhook's own, never the bot's (`webhookTokenOf`), and what the delivery is signed with
+ * (`webhookSigningSecretOf`), or null for a bot without a token.
  */
 export interface WebhookAccess extends BotAccess {
   url: string;
   key: string;
+  signingSecret: string | null;
 }
 
 /** A bot's webhook as a click's delivery finds it, with who clicked, by their name now, and the room's name, or null for a DM's. */
@@ -5389,9 +5392,10 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /** A bot as its edit page shows it to administrators. */
-  private async shownBotSettings({ avatar, webhookUrl, pickedRooms, ...bot }: StoredBotSettings): Promise<BotSettings> {
+  private async shownBotSettings({ avatar, webhook, pickedRooms, ...bot }: StoredBotSettings): Promise<BotSettings> {
     const [shown] = await this.shownBots([bot]);
-    return { ...shown!, webhookUrl, pickedRooms, avatar: avatar !== null, avatarResized: avatar?.variant != null };
+    const webhookSecret = webhook && (await webhookSigningSecretOf(this.env.SESSION_SECRET, bot.id, { token: bot.token, ...webhook }));
+    return { ...shown!, webhookUrl: webhook?.url ?? null, webhookSecret, pickedRooms, avatar: avatar !== null, avatarResized: avatar?.variant != null };
   }
 
   /**
@@ -7002,8 +7006,7 @@ export class Workspace extends DurableObject<Env> {
     const authorizedAt = Date.now();
     const webhook = await this.store.botWebhook(roomId, botId);
     if (!webhook) return null;
-    const { bot, url } = webhook;
-    return { bot, url, key: botKeyOf(bot.id, await webhookTokenOf(this.env.SESSION_SECRET, roomId, bot.id, webhook)), authorizedAt };
+    return { ...(await this.webhookAccess(roomId, webhook)), authorizedAt };
   }
 
   /**
@@ -7017,8 +7020,16 @@ export class Workspace extends DurableObject<Env> {
     const authorizedAt = Date.now();
     const found = await this.store.clickWebhook(roomId, botId, clickerId);
     if (!found) return null;
-    const { bot, url, clicker, roomName } = found;
-    return { bot, url, key: botKeyOf(bot.id, await webhookTokenOf(this.env.SESSION_SECRET, roomId, bot.id, found)), authorizedAt, clicker, roomName };
+    const { clicker, roomName } = found;
+    return { ...(await this.webhookAccess(roomId, found)), authorizedAt, clicker, roomName };
+  }
+
+  /** What a delivery to `webhook` in room `roomId` is sent with: where it goes, the key it gives the bot and what signs it. */
+  private async webhookAccess(roomId: RoomId, webhook: BotWebhook): Promise<Omit<WebhookAccess, "authorizedAt">> {
+    const { bot, url } = webhook;
+    const secret = this.env.SESSION_SECRET;
+    const [token, signingSecret] = await Promise.all([webhookTokenOf(secret, roomId, bot.id, webhook), webhookSigningSecretOf(secret, bot.id, webhook)]);
+    return { bot, url, key: botKeyOf(bot.id, token), signingSecret };
   }
 
   /**

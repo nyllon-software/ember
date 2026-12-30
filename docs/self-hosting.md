@@ -1969,6 +1969,9 @@ What a self-hoster should know, beyond keeping the setup password and link to th
   the bot. Point bots only at servers you trust all the same. Webhooks go only to https, or to http
   on localhost, so nobody on the way reads the key; a bot saved with an http URL elsewhere before
   gets no deliveries until its URL is changed, and the Worker's log says why.
+- Each delivery to a bot's webhook is [signed](slack-webhooks.md#checking-a-delivery-is-embers), so the bot
+  can refuse one that isn't Ember's. The signing secret, on the bot's page, changes with the webhook's
+  URL and the bot's key, so a server Ember no longer delivers to can't sign what the next one trusts.
 - Anyone in a room can click a [button that acts](slack-webhooks.md#buttons-that-act) on a bot's
   card there, and the bot is told who clicked, so a bot that should act only for some people has to
   check that itself. The room sends the button as the bot posted it, never what a browser says of it.

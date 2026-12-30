@@ -120,5 +120,26 @@ app's tool is shown to one person alone, so what a bot would send in Slack as an
 shows to the room; and Slack's menus, date pickers, inputs, `confirm` dialogs and legacy attachment
 actions aren't here yet.
 
+## Checking a delivery is Ember's
+
+Ember signs everything it POSTs to a bot's Webhook URL, messages and clicks alike, as
+[Standard Webhooks](https://www.standardwebhooks.com) has it, so a bot can refuse what anyone else sends
+it. Checking is optional. Copy the **Signing secret**, `whsec_…`, from the bot's page in **Admin → Chat
+bots**, and give it to one of that project's libraries, with the body as it arrived, before parsing it:
+
+```js
+import { Webhook } from "standardwebhooks";
+
+const delivery = new Webhook(process.env.EMBER_SIGNING_SECRET).verify(body, request.headers);
+```
+
+To check one without a library, compare `webhook-signature` with `v1,` and the base64 of an HMAC-SHA-256 of
+`<webhook-id>.<webhook-timestamp>.<body>`, whose key is what follows `whsec_`, decoded from base64. Refuse a
+`webhook-timestamp`, in seconds, more than five minutes from now, so that nobody can send an old
+delivery again.
+
+The secret changes when the bot's Webhook URL does, with **Generate a new key**, and when `SESSION_SECRET`
+does, so give the bot the new one then.
+
 Slack is a trademark of Slack Technologies, LLC. Ember is not created by, affiliated with, or
 supported by Slack Technologies, LLC.

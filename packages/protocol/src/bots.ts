@@ -52,6 +52,11 @@ export interface Bot extends DirectoryUser {
  */
 export interface BotSettings extends Bot {
   webhookUrl: string | null;
+  /**
+   * What its webhook's deliveries are signed with, `whsec_…`, for the bot to check them, or null without a
+   * webhook. A new webhook URL, or a new key, changes it.
+   */
+  webhookSecret: string | null;
   pickedRooms: BotRoom[] | null;
   /** Whether an administrator uploaded its avatar. */
   avatar: boolean;

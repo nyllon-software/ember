@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JobQueue } from "../src/at-once";
 import { postWebhook, WebhookError, webhookPayload, type Keep } from "../src/bots/webhooks";
+import { signatureHeaders } from "../src/bots/signatures";
 import type { ChatRoom } from "../src/chat-room";
 import type { WebhookAccess } from "../src/workspace";
 import type { Env } from "../src/env";
@@ -98,6 +99,15 @@ async function postAs(key: string, room: RoomId, body: string): Promise<string> 
   const response = await api(`/rooms/${room}/${key}/messages`, { method: "POST", body, headers: { "Content-Type": "text/html" } });
   expect(response.status, await response.clone().text()).toBe(201);
   return response.headers.get("Location")!.split("/@")[1]!;
+}
+
+/** Whether a request's signature is its body's under `secret`, checked as a bot does, apart from the code that signs. */
+async function isSignedWith(secret: string, { headers, body }: RequestInit): Promise<boolean> {
+  const sent = new Headers(headers);
+  const bytes = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+  const key = await crypto.subtle.importKey("raw", bytes(secret.slice("whsec_".length)), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const signed = new TextEncoder().encode(`${sent.get("webhook-id")}.${sent.get("webhook-timestamp")}.${body as string}`);
+  return crypto.subtle.verify("HMAC", key, bytes(sent.get("webhook-signature")!.slice("v1,".length)), signed);
 }
 
 /** A request a webhook got: where it went, and how it was sent. */
@@ -221,6 +231,10 @@ describe("Webhooks", () => {
       ["accept", "*/*"],
       ["content-type", "application/json"],
       ["user-agent", "Ruby"],
+      // Ember's own, which sign it.
+      ["webhook-id", expect.any(String)],
+      ["webhook-signature", expect.stringMatching(/^v1,/)],
+      ["webhook-timestamp", expect.stringMatching(/^\d{10}$/)],
     ]);
     // Campfire's keys, in its order, with HTML's characters escaped. `plain` is the plain text without the bot's mentions.
     const expected = {
@@ -381,6 +395,33 @@ describe("Webhooks", () => {
     expect(payload).toBe(
       escaped('{"user":{"id":"u1","name":"Ada <3"},"room":{"id":"r1","name":null,"path":"/rooms/r1/b1-AbC123/messages"},"message":{"id":"m1","body":{"html":"<p>A &amp; B</p>","plain":"A & B"},"path":"/rooms/r1/@m1"}}'),
     );
+  });
+
+  it("signs a delivery so that the bot's signing secret, from its page, checks it as it was sent", async () => {
+    const { ada, general } = await setUp();
+    const bot = await addBot(ada, "Build Bot", "https://bots.example.com/build");
+    const delivered = bots();
+    const client = await connect(general, ada);
+    for (const text of ["one ✓", "two"]) await post(client, `<p>${mention(bot)} ${text}</p>`);
+    await vi.waitFor(() => expect(delivered).toHaveLength(2));
+
+    const ids = delivered.map(({ init }) => {
+      const headers = new Headers(init.headers);
+      expect(Math.abs(Date.now() / 1000 - Number(headers.get("webhook-timestamp")))).toBeLessThan(60);
+      return headers.get("webhook-id")!;
+    });
+    expect(new Set(ids).size).toBe(2);
+    for (const { init } of delivered) expect(await isSignedWith(bot.webhookSecret!, init)).toBe(true);
+    expect(await isSignedWith(bot.webhookSecret!, { ...delivered[0]!.init, body: "{}" })).toBe(false);
+    client.close();
+  });
+
+  it("signs as Standard Webhooks' own example is signed", async () => {
+    expect(await signatureHeaders("whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw", '{"test": 2432232314}', "msg_p5jXN8AQM9LWM0D4loKWxJek", 1_614_265_330_999)).toEqual({
+      "webhook-id": "msg_p5jXN8AQM9LWM0D4loKWxJek",
+      "webhook-timestamp": "1614265330",
+      "webhook-signature": "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=",
+    });
   });
 
   it("posts to the URL as it is, any port, and answers a redirect without following it", async () => {

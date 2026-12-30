@@ -265,11 +265,11 @@ export function PostingCommands({ room, bot }: { room: BotRoom; bot: Pick<Bot, "
 }
 
 /**
- * A command or address to copy: its icon beside its title, which names its field, over what it's for,
+ * A command, address or secret to copy: its icon beside its title, which names its field, over what it's for,
  * `children`, which describes the field, then the field and its copy button, under the words, or on
  * phones, under the icon too, for the room.
  */
-function Command({ icon, title, command, copyLabel, children }: { icon: ReactNode; title: string; command: string; copyLabel: string; children: ReactNode }) {
+export function Command({ icon, title, command, copyLabel, children }: { icon: ReactNode; title: string; command: string; copyLabel: string; children: ReactNode }) {
   const titleId = useId();
   const descriptionId = useId();
   return (

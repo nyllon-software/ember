@@ -28,6 +28,7 @@ const BOT: BotSettings = {
   key: "0mgk3x2a9b4c5e-Ab3dEf5hiJ7k",
   rooms: [{ id: "0mgk3x2a9b4c5a", name: "general" }],
   webhookUrl: "https://ci.example.com/hook",
+  webhookSecret: "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
   pickedRooms: null,
   avatar: false,
   avatarResized: false,
@@ -449,10 +450,22 @@ describe("Add and edit a bot", () => {
   });
 
   it("shows no webhook URL for a bot without a webhook", async () => {
-    serve({ loaded: () => answer({ ...BOT, webhookUrl: null }) });
+    serve({ loaded: () => answer({ ...BOT, webhookUrl: null, webhookSecret: null }) });
     showSettings();
     await loaded();
     expect(urlField()).toHaveValue("");
+    expect(within(outgoing()).queryByRole("textbox", { name: "Signing secret" })).not.toBeInTheDocument();
+  });
+
+  it("shows the saved webhook's signing secret to copy, until another URL is typed, which gets its own once it's saved", async () => {
+    const { user } = showSettings();
+    await loaded();
+    const secret = () => within(outgoing()).queryByRole("textbox", { name: "Signing secret" });
+    expect(secret()).toHaveValue(BOT.webhookSecret);
+    expect(secret()).toHaveAttribute("readonly");
+    expect(within(outgoing()).getByRole("button", { name: "Copy signing secret" })).toBeInTheDocument();
+    await user.type(urlField(), "s");
+    expect(secret()).not.toBeInTheDocument();
   });
 
   it("saves only what's changed, so another administrator's change stays, then goes to the bots page with no notice", async () => {

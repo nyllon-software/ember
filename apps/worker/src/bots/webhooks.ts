@@ -7,6 +7,7 @@ import type { WebhookAccess } from "../workspace";
 import type { MessageWebhook } from "../workspace-store";
 import { contentTypeOf, replyFileOf, type ReplyFile } from "./mime";
 import { railsJson } from "./rails-json";
+import { signatureHeaders } from "./signatures";
 
 // Delivering new messages to bots' webhooks, as Campfire's `Webhook#deliver` does
 // (app/models/webhook.rb): the message, as JSON, POSTed to the URL an administrator gave the bot, whose
@@ -170,6 +171,8 @@ export async function postWebhook<K>(url: string, payload: string, keep: Keep<K>
 export interface PostOptions {
   timeouts?: Timeouts;
   send?: typeof fetch;
+  /** What signs the delivery (signatures.ts), or null, or nothing, to leave it unsigned, as Campfire does. */
+  signingSecret?: string | null;
 }
 
 /** What came of a click's delivery: the webhook's status, or null when it didn't answer in time, and what the bot answers, if anything. */
@@ -201,13 +204,14 @@ async function post<Answer>(
   url: string,
   payload: string,
   read: (response: Response, clock: DeliveryClock) => Promise<Answer>,
-  { timeouts = TIMEOUTS, send = fetch }: PostOptions,
+  { timeouts = TIMEOUTS, send = fetch, signingSecret }: PostOptions,
 ): Promise<{ status: number; answer: Answer } | { timedOutAfter: number }> {
   const target = URL.parse(url);
   if (!target || !isWebhookUrl(target)) throw new WebhookError(target?.protocol === "http:" && target.hostname ? PLAIN_HTTP : "bad URI");
+  const headers = signingSecret ? { ...HEADERS, ...(await signatureHeaders(signingSecret, payload)) } : HEADERS;
   const clock = new DeliveryClock(timeouts);
   try {
-    const response = await clock.race(send(target, { method: "POST", headers: HEADERS, body: payload, redirect: "manual", signal: clock.signal }));
+    const response = await clock.race(send(target, { method: "POST", headers, body: payload, redirect: "manual", signal: clock.signal }));
     return { status: response.status, answer: await read(response, clock) };
   } catch (error) {
     if (clock.timedOutAfter !== null) return { timedOutAfter: clock.timedOutAfter };

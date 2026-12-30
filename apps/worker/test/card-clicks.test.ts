@@ -1,5 +1,6 @@
 import type { BotAnswer, BotSettings, Card, CardButton, Message, NewWorkspace, RoomId } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signatureHeaders } from "../src/bots/signatures";
 import { slackMessage } from "../src/bots/slack";
 import { api, connect, cookieOf, freshDeploy, roomStub, settle, shown, signIn, workspaceSql, workspaceStub, type Client, type Session } from "./support";
 
@@ -176,6 +177,10 @@ describe("Buttons that act", () => {
     });
     // The key is the webhook's own there, never the bot's.
     expect(key).not.toBe(bot.key);
+    // It's signed as a message's delivery is, with the secret on the bot's page.
+    const headers = new Headers(delivered[0]!.init.headers);
+    const [id, timestamp] = [headers.get("webhook-id")!, Number(headers.get("webhook-timestamp"))];
+    expect(headers.get("webhook-signature")).toBe((await signatureHeaders(bot.webhookSecret!, delivered[0]!.init.body as string, id, timestamp * 1000))["webhook-signature"]);
   });
 
   it("tells apart two buttons of one action_id in blocks without a block_id, by their values", async () => {
