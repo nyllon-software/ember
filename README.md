@@ -51,7 +51,8 @@ the answer. Mention people, or the whole room with @channel and @here, and every
 an open room, which ask first in a room of six or more, and which administrators can keep to
 themselves or turn off in a room. Link a room with #: anyone who isn't in a private room sees a lock
 and "private room" in place of its name. Quote a message, react with any emoji or a few words of your
-own, and edit or delete what you wrote. You see who's here and who's typing, as it happens.
+own, and edit or delete what you wrote. You see who's here and who's typing, as it happens. Download a
+transcript of a room or DM you're in, or of every conversation you're in, as Markdown or JSON.
 
 ![Ember's Launch room, its frame a warm gradient: the sidebar in sections, a link's card, reactions, someone typing, and a thread open beside the room](docs/screenshots/hero.png)
 
