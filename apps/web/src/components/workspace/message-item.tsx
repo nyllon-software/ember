@@ -4,7 +4,7 @@ import { isAllEmoji } from "@ember/richtext/dom";
 import { NavArrowRight } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
-import { BlockingContext } from "@/hooks/use-blocking";
+import { BLOCKED_MESSAGE, BlockingContext } from "@/hooks/use-blocking";
 import { ReportingContext } from "@/hooks/use-reporting";
 import { PeopleContext } from "@/hooks/use-directory";
 import { useHold } from "@/hooks/use-hold";
@@ -206,8 +206,7 @@ function DeletedMessage(place: StandInProps) {
   );
 }
 
-/** What a message from someone you've blocked collapses to. */
-export const BLOCKED_MESSAGE = "Message from someone you blocked";
+export { BLOCKED_MESSAGE };
 
 /**
  * A message from someone you've blocked, collapsed, as Discord collapses them, to a button that shows it,
@@ -297,7 +296,7 @@ export function EphemeralItem({ message, actions }: { message: EphemeralMessage;
           <span className="text-xs leading-[18px] text-message-muted">{ONLY_YOU}</span>
         </h3>
         {message.body !== "" && shown && <MessageBody nodes={shown} mentions={[]} className="touch:pr-8" />}
-        <BotCards cards={message.cards} className="touch:pr-8" onAction={actions ? (action) => actions.click(message.id, action) : undefined} />
+        <BotCards cards={message.cards} body={message.body !== "" ? shown : null} className="touch:pr-8" onAction={actions ? (action) => actions.click(message.id, action) : undefined} />
       </div>
     </article>
   );
@@ -430,7 +429,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           ) : (
             message.body !== "" && <MessageBody nodes={shown} mentions={message.mentions} />
           )}
-          {message.cards && <BotCards cards={message.cards} />}
+          {message.cards && <BotCards cards={message.cards} body={!message.attachment && !message.huddle && message.body !== "" ? shown : null} />}
         </FixedMessageEditor>
       ) : editing ? (
         <MessageEditor
@@ -497,7 +496,7 @@ export const MessageItem = memo(function MessageItem({ message, me, threaded: fo
           )}
 
           {message.cards && (
-            <BotCards cards={message.cards} className={threaded ? "col-start-1" : "touch:pr-8"} onAction={actions && !pending ? (action) => actions.click(message.id, action) : undefined} />
+            <BotCards cards={message.cards} body={!upload && !message.huddle && !message.attachment && message.body !== "" ? shown : null} className={threaded ? "col-start-1" : "touch:pr-8"} onAction={actions && !pending ? (action) => actions.click(message.id, action) : undefined} />
           )}
 
           {pending && message.failed && <p className="col-span-full text-xs text-destructive">Not sent</p>}

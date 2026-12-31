@@ -1,6 +1,9 @@
 import { createContext } from "react";
 import type { User, UserId } from "@ember/protocol";
 
+/** What a message from someone you've blocked collapses to. */
+export const BLOCKED_MESSAGE = "Message from someone you blocked";
+
 /**
  * Whom you've blocked, as your sidebar last heard, whose messages collapse for you, and what blocks
  * someone or unblocks them once `blocked` is false, settling with whether it did.

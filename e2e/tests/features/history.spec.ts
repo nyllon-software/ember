@@ -214,17 +214,19 @@ test.describe("Link to a message", () => {
     const ada = await members.signIn("Ada", { beforeOpen: recordOutlines });
     await (await participant("Grace")).say(`Remember this? ${baseURL}${permalink(3)}`);
     const link = ada.message("Remember this?").getByRole("link", { name: `${baseURL}${permalink(3)}` });
+    // Target the message itself, not the quote of it inside "Remember this?".
+    const target = ada.page.locator(`[data-message-id=${JSON.stringify(posted[2]!.id)}]`).getByRole("article");
 
     await link.click();
     await expect(ada.page).toHaveURL(permalink(3));
-    await expect(ada.message(body(3))).toBeInViewport();
+    await expect(target).toBeInViewport();
     await expect(ada.message("Remember this?")).toHaveCount(0);
 
     // From there, the room's own link goes back to its newest messages.
     await roomLink(ada).click();
     await expect(ada.message("Remember this?")).toBeInViewport();
     await link.click();
-    await expect(ada.message(body(3))).toBeInViewport();
-    expect((await outlines(ada)).map((o) => (o as { messageId: string }).messageId)).toEqual([posted[2]!.id, posted[2]!.id]);
+    await expect(target).toBeInViewport();
+    await expect.poll(async () => (await outlines(ada)).map((o) => (o as { messageId: string }).messageId)).toEqual([posted[2]!.id, posted[2]!.id]);
   });
 });
