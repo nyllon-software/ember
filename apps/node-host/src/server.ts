@@ -1241,6 +1241,31 @@ function writeInternalServerError(res: ServerResponse, method: string): void {
   }
 }
 
+/** How long a client still sending the body of a request answered early has to finish before its connection closes. */
+const LINGER_MS = 5_000;
+
+/**
+ * Resolves once the rest of `req` has arrived and been dropped, or its connection is gone, or after
+ * `LINGER_MS`. Closing a connection the client is still sending on resets it, which can lose the client
+ * the answer it was sent, such as a 413.
+ */
+function requestDrained(req: IncomingMessage): Promise<void> {
+  if (req.readableEnded || req.destroyed) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const done = (): void => {
+      clearTimeout(timer);
+      req.off("end", done);
+      req.off("close", done);
+      resolve();
+    };
+    const timer = setTimeout(done, LINGER_MS);
+    req.once("end", done);
+    req.once("close", done);
+  });
+}
+
 async function writeWebResponseToServerResponse(
   response: Response,
   method: string,
@@ -1331,6 +1356,10 @@ async function writeWebResponseToServerResponse(
 
     if (method === "HEAD" || isBodylessStatus(response.status) || response.body === null) {
       await response.body?.cancel().catch(() => {});
+      if (forceCloseConnection && !res.destroyed && !res.writableEnded) {
+        res.flushHeaders();
+        await requestDrained(res.req);
+      }
       if (!res.destroyed && !res.writableEnded) {
         res.end();
       }
@@ -1353,6 +1382,9 @@ async function writeWebResponseToServerResponse(
       }
     }
 
+    if (forceCloseConnection) {
+      await requestDrained(res.req);
+    }
     if (!res.writableEnded && !res.destroyed) {
       res.end();
     }
@@ -1919,10 +1951,11 @@ export async function createNodeServer(options?: NodeServerOptions): Promise<Nod
           forceCloseConnection = true;
           if (!webRequest.body?.locked) {
             await webRequest.body?.cancel().catch(() => {});
-            if (!req.readableEnded && !req.destroyed) {
-              req.on("data", () => {});
-              req.resume();
-            }
+          }
+          // Nothing listens once the stream is cancelled, here or by a handler that stopped partway.
+          if (req.listenerCount("data") === 0 && !req.readableEnded && !req.destroyed) {
+            req.on("data", () => {});
+            req.resume();
           }
         }
 
