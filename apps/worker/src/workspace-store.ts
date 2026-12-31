@@ -604,12 +604,12 @@ export interface StoredBot extends DirectoryEntry {
 }
 
 /**
- * The same, with where its webhook delivers, or null for nowhere, and the open rooms it's kept to, or
- * null while it's in every open room, as its edit page shows it.
+ * The same, with its webhook, or null for none: where it delivers, saved when, and the open rooms it's
+ * kept to, or null while it's in every open room, as its edit page shows it.
  */
 export interface StoredBotSettings extends StoredBot {
   avatar: StoredPicture | null;
-  webhookUrl: string | null;
+  webhook: { url: string; savedAt: string } | null;
   pickedRooms: BotRoom[] | null;
 }
 
@@ -4005,7 +4005,7 @@ const ACTIVE_BOTS_ROOMS = `SELECT memberships.user_id, rooms.id, rooms.name
  * An active bot, with its token, its avatar, where its webhook delivers, and whether it's kept to the
  * open rooms picked. @ember and the agents aren't, as above.
  */
-const ACTIVE_BOT = `SELECT ${DIRECTORY_COLUMNS}, users.bot_token, users.avatar_key, users.avatar_variant, webhooks.url AS webhook_url, users.rooms_picked
+const ACTIVE_BOT = `SELECT ${DIRECTORY_COLUMNS}, users.bot_token, users.avatar_key, users.avatar_variant, webhooks.url AS webhook_url, webhooks.updated_at AS webhook_saved_at, users.rooms_picked
   FROM users LEFT JOIN webhooks ON webhooks.user_id = users.id
   WHERE users.id = ? AND users.status = ${ACTIVE} AND users.role = ${BOT} AND users.id <> '${ASSISTANT_ID}' AND ${NOT_AN_AGENT}`;
 
@@ -6986,12 +6986,13 @@ export class WorkspaceStore {
    */
   async activeBot(botId: UserId): Promise<StoredBotSettings | null> {
     const [[row], rooms] = (await this.db.batch([statement(ACTIVE_BOT, botId), statement(BOT_ROOMS, botId)])) as [
-      Array<BotRow & AvatarColumns & { webhook_url: string | null; rooms_picked: number | null }>,
+      Array<BotRow & AvatarColumns & { webhook_url: string | null; webhook_saved_at: string | null; rooms_picked: number | null }>,
       Array<BotRoom & { kind: string }>,
     ];
     if (!row) return null;
     const open = rooms.flatMap(({ id, name, kind }) => (kind === "open" ? [{ id, name }] : []));
-    return { ...storedBot(row, rooms.map(({ id, name }) => ({ id, name }))), avatar: avatarOf(row), webhookUrl: row.webhook_url, pickedRooms: row.rooms_picked === 1 ? open : null };
+    const webhook = row.webhook_url === null || row.webhook_saved_at === null ? null : { url: row.webhook_url, savedAt: row.webhook_saved_at };
+    return { ...storedBot(row, rooms.map(({ id, name }) => ({ id, name }))), avatar: avatarOf(row), webhook, pickedRooms: row.rooms_picked === 1 ? open : null };
   }
 
   /**

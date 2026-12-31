@@ -4,7 +4,7 @@ import { BOTS_FORBIDDEN, MAX_WEBHOOK_URL_LENGTH, type BotChanges, type BotRoom, 
 import { AUTH_FORM } from "@/components/auth-page";
 import defaultBotAvatar from "@/components/default-bot-avatar.svg";
 import { FIELD_INPUT, Field, SubmitButton } from "@/components/field";
-import { Camera, RefreshDouble } from "@/components/icons/iconoir";
+import { Camera, Lock, RefreshDouble } from "@/components/icons/iconoir";
 import { Input } from "@/components/ui/input";
 import { useChosenPhoto, type PhotoChoice } from "@/hooks/use-chosen-photo";
 import { useMounted } from "@/hooks/use-mounted";
@@ -13,7 +13,7 @@ import { useTitle } from "@/hooks/use-title";
 import { changeBot, createBot, deleteBot, fetchBot, isSignedOut, resetBotKey } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { CHOICE, roomsToPick } from "./agent-page";
-import { PostingCommands, useAdministratorsOnly } from "./bots-page";
+import { Command, PostingCommands, useAdministratorsOnly } from "./bots-page";
 import { AvatarDarkPreview } from "./picture-picker";
 import { DeleteButton, isMissing, NEGATIVE_BUTTON } from "./room-settings-page";
 import { PageHeading, Panel, SettingsPage } from "./settings-page";
@@ -267,10 +267,11 @@ interface FormProps {
   /** The bot's avatar as it is: its own, or Campfire's default bot picture, which the Worker serves for a bot without one. */
   avatar: string;
   /**
-   * The bot as it's saved, whose key and rooms make the addresses it posts at, with the open rooms it's
-   * kept to and whether its uploaded avatar was resized, and so shows, or null for one not yet added.
+   * The bot as it's saved, whose key and rooms make the addresses it posts at, with its webhook's URL and
+   * what signs its deliveries, the open rooms it's kept to and whether its uploaded avatar was resized,
+   * and so shows, or null for one not yet added.
    */
-  saved: Pick<BotSettings, "name" | "key" | "rooms" | "pickedRooms" | "avatarResized"> | null;
+  saved: Pick<BotSettings, "name" | "key" | "rooms" | "webhookUrl" | "webhookSecret" | "pickedRooms" | "avatarResized"> | null;
   /** The sidebar's rooms, which Rooms picks from, or null until they're loaded. */
   rooms: SidebarRoom[] | null;
   /** The picture chosen to be its avatar, which saves with the form. */
@@ -354,6 +355,12 @@ function BotForm({ avatar, saved, rooms, photo, fields, onChange, onChoosePhoto,
             className={FIELD_INPUT}
           />
         </Field>
+        {/* A URL typed over the saved one gets a secret of its own once it's saved. */}
+        {saved?.webhookSecret && fields.webhookUrl === saved.webhookUrl && (
+          <Command icon={<Lock className="size-6 flex-none" />} title="Signing secret" command={saved.webhookSecret} copyLabel="Copy signing secret">
+            Optional. Give this to the bot so it can check that what it’s sent comes from Ember. It changes with the webhook URL or the bot key.
+          </Command>
+        )}
       </section>
       <SubmitButton disabled={saving}>Save changes</SubmitButton>
     </form>

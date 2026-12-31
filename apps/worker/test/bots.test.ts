@@ -100,7 +100,7 @@ async function directWith(administrator: Session, bot: BotSettings): Promise<Dir
 }
 
 /** A bot as the bots page lists it, in `rooms`. */
-const listedAs = ({ webhookUrl: _, pickedRooms: __, avatar: ___, avatarResized: ____, ...bot }: BotSettings, rooms: BotRoom[]) => ({ ...bot, rooms });
+const listedAs = ({ webhookUrl: _, webhookSecret: _____, pickedRooms: __, avatar: ___, avatarResized: ____, ...bot }: BotSettings, rooms: BotRoom[]) => ({ ...bot, rooms });
 
 /** Posts `text` to room `roomId` as the bot whose key is `key`, as curl does. */
 const postAs = (key: string, roomId: RoomId, text: string) =>
@@ -152,6 +152,7 @@ describe("Add and edit a bot", () => {
       key: expect.any(String),
       rooms: [general, random],
       webhookUrl: "https://ci.example.com/hooks/ember",
+      webhookSecret: expect.stringMatching(/^whsec_[A-Za-z0-9+/]{32}$/),
       pickedRooms: null,
       avatar: false,
       avatarResized: false,
@@ -259,9 +260,9 @@ describe("Add and edit a bot", () => {
     const administrator = await setUp();
     const bot = await added(administrator, { name: "Build Bot" });
 
-    expect(await changeBot(administrator, bot.id, { webhookUrl: "https://example.com/one" }).then(botOf)).toEqual({ ...bot, webhookUrl: "https://example.com/one" });
+    expect(await changeBot(administrator, bot.id, { webhookUrl: "https://example.com/one" }).then(botOf)).toEqual({ ...bot, webhookUrl: "https://example.com/one", webhookSecret: expect.any(String) });
     const renamed = await changeBot(administrator, bot.id, { name: "Deploy Bot" }).then(botOf);
-    expect(renamed).toEqual({ ...bot, name: "Deploy Bot", avatarUrl: expect.any(String), webhookUrl: "https://example.com/one" });
+    expect(renamed).toEqual({ ...bot, name: "Deploy Bot", avatarUrl: expect.any(String), webhookUrl: "https://example.com/one", webhookSecret: expect.any(String) });
     expect(await stored(bot.id)).toMatchObject({ name: "Deploy Bot", bot_token: `v2:${tokenOf(bot)}` });
 
     expect(await changeBot(administrator, bot.id, { name: "Deploy Bot", webhookUrl: "https://example.com/two" }).then(botOf)).toMatchObject({
@@ -286,6 +287,23 @@ describe("Add and edit a bot", () => {
     await changeBot(administrator, bot.id, { name: "Build Bot", webhookUrl: "https://example.com/elsewhere" }).then(botOf);
     expect((await stored(bot.id)).updated_at).toBe("before");
     expect((await webhookOf(bot.id))!.updated_at).not.toBe("before");
+  });
+
+  it("gives a webhook a signing secret of its own, which a new name keeps, and a new URL or key changes", async () => {
+    const administrator = await setUp();
+    const bot = await added(administrator, { name: "Build Bot", webhookUrl: "https://example.com/hook" });
+    const other = await added(administrator, { name: "Other Bot", webhookUrl: "https://example.com/hook" });
+    const renamed = await changeBot(administrator, bot.id, { name: "Deploy Bot", webhookUrl: "https://example.com/hook" }).then(botOf);
+    expect(renamed.webhookSecret).toBe(bot.webhookSecret);
+
+    const moved = await changeBot(administrator, bot.id, { webhookUrl: "https://example.com/elsewhere" }).then(botOf);
+    expect((await resetKey(administrator, bot.id)).status).toBe(200);
+    const rekeyed = await showBot(administrator, bot.id).then(botOf);
+    const secrets = [bot, other, moved, rekeyed].map(({ webhookSecret }) => webhookSecret);
+    expect(new Set(secrets).size).toBe(4);
+    for (const secret of secrets) expect(secret).toMatch(/^whsec_/);
+
+    expect((await changeBot(administrator, bot.id, { webhookUrl: "" }).then(botOf)).webhookSecret).toBeNull();
   });
 
   it("tells everyone's workspace sockets of a new bot, as the people directory lists it, without its key", async () => {
@@ -472,7 +490,7 @@ describe("Generate a new bot key", () => {
     const bot = await added(administrator, { name: "Build Bot", webhookUrl: "https://example.com/hook" });
 
     const reset = await resetKey(administrator, bot.id).then(botOf);
-    expect(reset).toEqual({ ...bot, key: expect.any(String), avatarUrl: expect.any(String) });
+    expect(reset).toEqual({ ...bot, key: expect.any(String), webhookSecret: expect.any(String), avatarUrl: expect.any(String) });
     expect(reset.key).toMatch(new RegExp(`^${bot.id}-[A-Za-z0-9]{12}$`));
     expect(reset.key).not.toBe(bot.key);
     expect((await stored(bot.id)).bot_token).toBe(`v2:${tokenOf(reset)}`);

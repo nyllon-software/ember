@@ -1,5 +1,5 @@
 import type { RoomId, UserId } from "@ember/protocol";
-import { toHex } from "../encoding";
+import { toBase64, toHex } from "../encoding";
 import { hmacKey } from "../hmac";
 import { alphanumeric } from "../ids";
 import { timingSafeEqual } from "../runtime";
@@ -37,6 +37,9 @@ export function botKeyParts(key: string): { botId: UserId; token: string } | nul
 
 const encoder = new TextEncoder();
 
+/** What Standard Webhooks has a signing secret start with. */
+export const SIGNING_SECRET_PREFIX = "whsec_";
+
 /** Whether `given` is the bot token `token`, compared in constant time. A bot without a token has none to give. */
 export function isBotToken(given: string, token: string | null): boolean {
   if (!token) return false;
@@ -66,6 +69,22 @@ export async function webhookTokenOf(secret: string, roomId: RoomId, botId: User
   if (!token) return null;
   const signed = await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(JSON.stringify(["webhook", roomId, botId, token, url, savedAt])));
   return toHex(new Uint8Array(signed, 0, WEBHOOK_TOKEN_BYTES));
+}
+
+/** How long a signing secret is: a length whose base64 has no padding, and as many bytes as Standard Webhooks asks for at least. */
+const SIGNING_SECRET_BYTES = 24;
+
+/**
+ * What the deliveries to bot `botId`'s webhook are signed with (signatures.ts), as administrators copy it
+ * from the bot's page: `whsec_`, then the first 24 bytes, in base64, of an HMAC under `secret` of the bot,
+ * its token, and its webhook's URL and when that was saved. So it changes when `webhookTokenOf` does, and
+ * a server Ember no longer delivers to can't sign what the next one trusts. Null for a bot without a
+ * token.
+ */
+export async function webhookSigningSecretOf(secret: string, botId: UserId, { token, url, savedAt }: WebhookTokenSource): Promise<string | null> {
+  if (!token) return null;
+  const signed = await crypto.subtle.sign("HMAC", await hmacKey(secret), encoder.encode(JSON.stringify(["webhook-signing", botId, token, url, savedAt])));
+  return SIGNING_SECRET_PREFIX + toBase64(new Uint8Array(signed, 0, SIGNING_SECRET_BYTES));
 }
 
 /**
