@@ -46,6 +46,7 @@ hangs, which were called huddles, [an app for Mac](#on-your-phone-and-on-your-ma
 ### Conversations that stay on topic
 
 Rooms for every project, private rooms for the few who need them, and DMs with one person or a few.
+Give a room a topic in its settings and it shows beside the room's name.
 Reply in a thread to keep a room on topic, and tick **Also send to the room** when everyone should see
 the answer. Mention people, or the whole room with @channel and @here, and everyone with @everyone in
 an open room, which ask first in a room of six or more, and which administrators can keep to
