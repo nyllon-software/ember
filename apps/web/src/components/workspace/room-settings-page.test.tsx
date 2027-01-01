@@ -499,6 +499,58 @@ describe("Add and remove private room members", () => {
     expect(onLeft).toHaveBeenCalledWith(leads.id);
     expect(onMissing).not.toHaveBeenCalled();
   });
+
+  it("keeps guest invitations off a non-administrator room creator’s settings", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(closedSettings));
+    showPage(leads);
+    await screen.findByRole("button", { name: "Delete Leads" });
+    expect(screen.queryByLabelText("Add a guest")).toBeNull();
+  });
+
+  it("extends the existing deadline without granting access to a removed guest", async () => {
+    const guest = { userId: "g9", name: "Pat Doe", untilAt: "2030-11-22T09:00:00.000Z" };
+    const pat = { id: guest.userId, name: guest.name, guestUntil: "2030-11-21T09:00:00.000Z", member: false };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method === "PUT") return Response.json({ guest });
+      if (init?.method === "PATCH") return Response.json({ room: leads });
+      return Response.json({ ...closedSettings, people: [...closedSettings.people, pat] });
+    });
+    const { user, onSaved } = showPage(leads, undefined, undefined, { ...ada, administrator: true });
+    await user.selectOptions(await screen.findByLabelText("Extend Pat Doe's stay"), "24 hours");
+    const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PUT")!;
+    expect(JSON.parse(String(request[1]?.body))).toEqual({ until: guest.untilAt });
+    expect(accessSwitch(pat)).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(leads));
+    expect(sent()).toMatchObject({ memberIds: expect.not.arrayContaining([guest.userId]) });
+  });
+
+  it("keeps a guest the guests panel saved in the private form's chosen, whose saving would otherwise take their membership out", async () => {
+    const guest = { userId: "g9", name: "Pat Doe", untilAt: "2026-11-21T09:00:00.000Z" };
+    let complete!: (response: Response) => void;
+    const adding = new Promise<Response>((resolve) => (complete = resolve));
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "POST") return adding;
+      if (init?.method === "PATCH") return Response.json({ room: leads });
+      return Response.json(closedSettings);
+    });
+    const { onSaved, user } = showPage(leads, undefined, undefined, { ...ada, administrator: true });
+    await user.type(await screen.findByLabelText("Add a guest"), "Pat Doe");
+    await user.click(screen.getByRole("button", { name: "Add guest" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    await user.click(save);
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+    await act(async () => complete(Response.json({ guest }, { status: 201 })));
+    expect(save).toBeEnabled();
+    // They're listed, with the switch the private form gives them, already on: the form counts no change of theirs.
+    expect(await accessSwitch({ name: "Pat Doe" })).toBeChecked();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(leads));
+    // What the form saved keeps them: their stay's membership isn't a change the form would have undone.
+    expect(sent()).toEqual({ name: "Leads", icon: "lock", kind: "closed", memberIds: expect.arrayContaining([guest.userId]) });
+  });
 });
 
 describe("Who can change a room", () => {

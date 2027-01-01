@@ -20,6 +20,7 @@ import {
   mailboxOf,
   mailboxUnder,
   MAX_SECTIONS,
+  MAX_GUEST_NAME_LENGTH,
   NAVIGATION_SLOTS,
   othersAfterMove,
   parseWorkspaceClientFrame,
@@ -72,6 +73,7 @@ import {
   type ResentInvitation,
   type Room,
   type RoomChanges,
+  type RoomGuest,
   type RoomId,
   type RoomKind,
   type RoomLayout,
@@ -406,6 +408,14 @@ const DELIVERIES_PER_RUN = 40;
 
 /** How many rooms whose kind changed an alarm run tells the search index who can read, in one call. */
 const READERS_PER_RUN = 100;
+/** How many lapsed stays of the guests of one room one run lapses, before the next takes the rest. */
+const GUEST_STAYS_LAPSED_AT_ONCE = 20;
+/**
+ * What lapsing one stay costs a run's budget, of which a run of the alarm has `DELIVERIES_PER_RUN` after
+ * its deliveries: the batch that saves it, the sessions it ends, the room it asks to close its sockets,
+ * and the person it publishes again, each a query or a call.
+ */
+const COSTS_PER_LAPSED_STAY = 5;
 /**
  * How long a change waits for the rooms to close the sockets it queued before it answers. The alarm sees
  * to a room that takes longer.
@@ -2513,10 +2523,20 @@ export class Workspace extends DurableObject<Env> {
         providerEndpointsTriedAt: null,
       };
       this.assistantSetups++;
+      // Turning it off takes @ember and the agents out of every room before anyone hears of it, so whom
+      // each deactivation reaches is asked of the rooms they're still in, and the announcing after holds
+      // nobody out whose room held them, as the asking once they were out would.
+      const off = assistant === null && account.assistant !== null;
+      const reaches = off ? await this.store.stayGuestsBeyondEach([ASSISTANT_ID, ...(await this.store.agentEntries()).map(({ id }) => id)], Date.now()) : null;
       const changed = await this.saveAccount({ ...account, assistant }, (now) => (assistant ? this.store.turnOnAssistant(assistant, now) : this.store.turnOffAssistant(now)));
-      await this.publishPerson(ASSISTANT_ID);
-      if ((account.assistant === null) !== (assistant === null)) {
+      if (reaches) {
+        await this.publishPerson(ASSISTANT_ID, reaches.get(ASSISTANT_ID));
+        await this.publishAgents(reaches);
+      } else {
+        await this.publishPerson(ASSISTANT_ID);
+        if ((account.assistant === null) !== (assistant === null)) {
         await this.publishAgents();
+      }
         await this.tellOfListeners(null);
       }
       return { assistant: await this.assistantSettings(changed) };
@@ -3884,15 +3904,44 @@ export class Workspace extends DurableObject<Env> {
     await this.publishPerson(userId);
   }
 
-  /** Tells the workspace sockets of `userId` as the people directory now lists them: every socket, or just the ones it lists them to (`publish`). */
-  private async publishPerson(userId: UserId): Promise<void> {
+  /**
+   * Tells the workspace sockets of everyone a listing may reach of `user.updated`, as the people
+   * directory lists them to everyone but the guests of one room it holds nothing for: asked as each
+   * announcing runs, a stay that has passed holds its guest from everyone, and a live one holds them
+   * to their room's people, since what happens outside their room is none of a guest's to hear, names
+   * of people included. One of the guests themselves is heard of the same way, their stay naming the
+   * room whose people they are. `beyond`, when given, is that holding, asked of the rooms whoever it
+   * names was in before a change took them out, since the asking afterwards would hold out everyone,
+   * whose rooms would have none of them in it anymore.
+   */
+  private async announce(listed: DirectoryUser, beyond?: UserId[]): Promise<void> {
+    const frame: WorkspaceServerFrame = { type: "user.updated", user: listed };
+    const held = new Set(beyond ?? (await this.store.stayGuestsBeyond(listed.id, Date.now())));
+    if (held.size === 0) return this.broadcast(frame);
+    const data = JSON.stringify(frame);
+    for (const socket of this.ctx.getWebSockets()) {
+      if (held.has(this.ctx.getTags(socket)[0]!)) continue;
+      try {
+        socket.send(data);
+      } catch {
+        // It has closed since, and its close handler has nothing to clean up.
+      }
+    }
+  }
+
+  /**
+   * Tells the workspace sockets of `userId` as the people directory now lists them, held from the
+   * guests of one room by `beyond`, when the caller has asked for it before a change moved them out of
+   * their rooms, as `reachOf` does: every socket, or just the ones it lists them to (`publish`).
+   */
+  private async publishPerson(userId: UserId, beyond?: UserId[]): Promise<void> {
     const person = await this.store.person(userId);
-    if (person) await this.publish(person);
+    if (person) await this.publish(person, beyond);
   }
 
   /** Tells the workspace sockets of every agent, as the people directory lists it (`publish`). */
-  private async publishAgents(): Promise<void> {
-    for (const agent of await this.store.agentEntries()) await this.publish(agent);
+  private async publishAgents(reaches?: Map<UserId, UserId[]>): Promise<void> {
+    for (const agent of await this.store.agentEntries()) await this.publish(agent, reaches?.get(agent.id));
   }
 
   /**
@@ -3909,15 +3958,17 @@ export class Workspace extends DurableObject<Env> {
    * agent only administrators' direct messages reach, which only administrators' sockets hear of, as only
    * their directories list it.
    */
-  private async publish(person: DirectoryEntry): Promise<void> {
+  private async publish(person: DirectoryEntry, beyond?: UserId[]): Promise<void> {
     const frame: WorkspaceServerFrame = { type: "user.updated", user: await this.directoryUser(person) };
     if (person.keptFor === "admin-dms") this.tell(await this.store.administratorIds(), frame);
-    else this.broadcast(frame);
+    else await this.announce(frame.user, beyond);
   }
 
   /**
-   * The person a session signs in, refreshing the session's last activity at most once an hour.
-   * Guests' sessions only count while `guests` says signing in with just a name is allowed.
+   * The person a session signs in, refreshing the session's last activity at most once an hour. A guest's
+   * session counts while they may stay signed in, asked of their stay as it is now, since ending or
+   * extending it changes nothing about the session: a guest of one room, until their stay ends, whoever
+   * the flag says; the open sign-in's guest, without a stay, while `guests` says so.
    */
   async authenticate(credentials: Credentials): Promise<User | null> {
     return (await this.session(credentials))?.user ?? null;
@@ -3931,8 +3982,12 @@ export class Workspace extends DurableObject<Env> {
 
   private async session({ tokenDigest, client, guests }: Credentials): Promise<StoredSession | null> {
     const session = await this.sessions.get(tokenDigest, () => this.store.findSession(tokenDigest));
-    if (!session || (session.guest && !guests)) return null;
+    if (!session) return null;
     const now = Date.now();
+    if (session.guest) {
+      const stay = await this.store.guestStayOf(session.user.id);
+      if (stay ? stay.untilAt <= now : !guests) return null;
+    }
     if (now - session.lastActiveAt >= SESSION_IDLE_MS) return null;
     if (now - session.lastActiveAt >= SESSION_REFRESH_MS) {
       await this.store.touchSession(session.id, client, new Date(now).toISOString());
@@ -4412,10 +4467,14 @@ export class Workspace extends DurableObject<Env> {
   async sidebar(credentials: Credentials): Promise<Sidebar | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    const [{ rooms, favorites, sharedOrder, sections, hangs, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads, threadMentions, badgeUnreadThreads }, account] =
-      await Promise.all([this.store.roomsFor(user.id), this.joinableAccount()]);
+    const [{ rooms, favorites, sharedOrder, sections, hangs, blocks, huddleSounds, invitationRoomId, openReports, unreadThreads, threadMentions, badgeUnreadThreads }, account, stay] =
+      await Promise.all([
+        this.store.roomsFor(user.id),
+        this.joinableAccount(),
+        this.stayOf(user.id),
+      ]);
     const invited = invitationRoomId !== null && rooms.some((room) => room.id === invitationRoomId);
-    const invitation = account && invited ? { roomId: invitationRoomId, joinCode: account.joinCode } : null;
+    const invitation = !stay && account && invited ? { roomId: invitationRoomId, joinCode: account.joinCode } : null;
     return {
       rooms,
       favorites,
@@ -4914,6 +4973,8 @@ export class Workspace extends DurableObject<Env> {
   }
 
   private async mayCreateRoomsAs(userId: UserId): Promise<boolean> {
+    // A guest of one room makes rooms they could never reach, so they make none.
+    if (await this.stayOf(userId)) return false;
     const account = await this.joinableAccount();
     return !account?.restrictRoomCreation || this.store.isAdministrator(userId);
   }
@@ -4947,13 +5008,20 @@ export class Workspace extends DurableObject<Env> {
    * an administrator who names with it anyone who isn't one, a member or a bot, who would read what it
    * says (`DIRECT_PEOPLE`). A group of people has one DM, so the one they have opens again, but a new one
    * is refused when someone it names has blocked them, answering the name of the first of those by name.
-   * Answers the DM, and whether it's new, or null without a valid session. Everyone in a new DM sees it in
+   * Answers the DM, and whether it's new, "forbidden" for a guest of one room, whose stay is the one room they reach, or null without a valid session.
+   * "unavailable" when one of the people `userIds` names is such a guest, whose stay is the one room
+   * they reach and a DM none of: it refuses before any room is made, which leaving them out would make
+   * a conversation with everyone but them. Everyone in a new DM sees it in
    * their sidebars at once, and nobody else hears of it.
    */
-  async startDirect(credentials: Credentials, userIds: UserId[]): Promise<{ room: DirectRoom; started: boolean } | { refusedBy: string } | null> {
+  async startDirect(credentials: Credentials, userIds: UserId[]): Promise<{ room: DirectRoom; started: boolean } | "forbidden" | "unavailable" | { refusedBy: string } | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
+    if (await this.stayOf(user.id)) return "forbidden";
     const people = userIds.length > 0 ? await this.store.directPeople(userIds, user.id) : [];
+    // Before the room is made, since the grant that fills it would leave such a guest out, and the DM
+    // would start with everyone but them.
+    if ((await this.store.heldByStays(people.map((person) => person.id))).length > 0) return "unavailable";
     const memberIds = [user.id, ...people.map((person) => person.id)];
     const direct = await this.store.startDirect(sortableId(), user.id, memberIds, new Date().toISOString());
     if ("room" in direct && direct.started) this.tell(direct.room.members.map((member) => member.id), { type: "room.saved", room: direct.room });
@@ -4983,6 +5051,7 @@ export class Workspace extends DurableObject<Env> {
   async mentionable(credentials: Credentials, roomId: RoomId | null, query: string, special = false): Promise<Mentionable | "not found" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
+    if (roomId === null) roomId = (await this.stayOf(user.id))?.roomId ?? null;
     if (roomId !== null && !(await this.store.isMember(roomId, user.id))) return "not found";
     const [people, notifying] = await Promise.all([this.store.mentionable(query, roomId, user.id), special && roomId !== null ? this.store.notifyingMentions(roomId, user.id) : []]);
     return { people, specialMentions: notifying.filter((mention) => mention.startsWith(query.toLowerCase())) };
@@ -5012,7 +5081,9 @@ export class Workspace extends DurableObject<Env> {
    */
   async directory(credentials: Credentials): Promise<DirectoryEntry[] | null> {
     const user = await this.authenticate(credentials);
-    return user && this.store.directory(user.id);
+    if (!user) return null;
+    const stay = await this.stayOf(user.id);
+    return stay ? this.store.roomPeople(stay.roomId, user.id) : this.store.directory(user.id);
   }
 
   /**
@@ -5024,9 +5095,14 @@ export class Workspace extends DurableObject<Env> {
   async person(credentials: Credentials, userId: UserId): Promise<ShownPerson | "not found" | null> {
     const session = await this.session(credentials);
     if (!session) return null;
+    if (session.guest && !(await this.store.guestCanSee(session.user.id, userId))) return "not found";
     const [person, administrator] = await Promise.all([this.store.personWithProfile(userId), this.store.isAdministrator(session.user.id)]);
     if (!person || (person.keptFor === "admin-dms" && !administrator)) return "not found";
     const agent = person.agent ? await this.store.agentProfile(userId) : null;
+    // Sharing a room with an agent does not grant access to its creator's identity.
+    if (session.guest && agent?.setUpBy && !(await this.store.guestCanSee(session.user.id, agent.setUpBy.id))) {
+      delete agent.setUpBy;
+    }
     if (administrator) {
       const transferable = person.status === "active" && person.role !== "bot";
       return { person, transfer: transferable ? { userId: person.id, sessionId: session.id, shownAt: Date.now() } : null, agent };
@@ -5041,10 +5117,11 @@ export class Workspace extends DurableObject<Env> {
    * they aren't one, or null without a valid session.
    */
   async avatarOwner(credentials: Credentials, userId: UserId): Promise<AvatarOwner | "not found" | null> {
-    const user = await this.authenticate(credentials);
-    if (!user) return null;
+    const session = await this.session(credentials);
+    if (!session) return null;
+    if (session.guest && !(await this.store.guestCanSee(session.user.id, userId))) return "not found";
     const owner = await this.store.avatarOwner(userId);
-    if (!owner || (owner.keptFor === "admin-dms" && !(await this.store.isAdministrator(user.id)))) return "not found";
+    if (!owner || (owner.keptFor === "admin-dms" && !(await this.store.isAdministrator(session.user.id)))) return "not found";
     return owner;
   }
 
@@ -5068,7 +5145,7 @@ export class Workspace extends DurableObject<Env> {
     credentials: Credentials,
     userId: UserId,
     role: PersonRole | null,
-  ): Promise<DirectoryUser | "forbidden" | "not found" | "own role" | "bot" | null> {
+  ): Promise<DirectoryUser | "forbidden" | "not found" | "own role" | "bot" | "guest" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.oneAtATime(async () => {
@@ -5078,6 +5155,8 @@ export class Workspace extends DurableObject<Env> {
       if (role === null) return this.directoryUser(person);
       if (userId === user.id) return "own role";
       if (person.role === "bot") return "bot";
+      // A stay can expire independently of role changes and leave the workspace without an administrator.
+      if (role === "administrator" && await this.store.guestStayOf(userId)) return "guest";
       // Only what differs is written.
       if (role === person.role) return this.directoryUser(person);
 
@@ -5088,7 +5167,7 @@ export class Workspace extends DurableObject<Env> {
         (session) => session.user.id === userId,
         () => this.store.changeRole(userId, role, now),
       );
-      this.broadcast({ type: "user.updated", user: changed });
+      await this.announce(changed);
       return changed;
     });
   }
@@ -5123,6 +5202,9 @@ export class Workspace extends DurableObject<Env> {
     const now = Date.now();
     const removedAt = new Date(now).toISOString();
     const removed = await this.directoryUser({ id, name, username, bio, website, role, status: "deactivated", updatedAt: removedAt, avatarInvertDark, agent, keptFor, pausedUntil: null });
+    // Whom the removal reaches, asked before their rooms are none of theirs anymore, which the asking
+    // would hold every guest of one room out by.
+    const beyond = await this.store.stayGuestsBeyond(id, now);
     // As when resetting a password, until the database says it queued nothing.
     let queued = true;
     try {
@@ -5136,7 +5218,7 @@ export class Workspace extends DurableObject<Env> {
       this.closeSockets(id, CloseCode.Revoked);
       if (queued) await this.revocationsQueued(now);
     }
-    this.broadcast({ type: "user.updated", user: removed });
+    await this.announce(removed, beyond);
     return removed;
   }
 
@@ -5229,7 +5311,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** Whether `userId` is the only administrator, whom the account can't do without. */
   private async isOnlyAdministrator(userId: UserId): Promise<boolean> {
-    const administrators = await this.store.administratorIds();
+    const administrators = await this.store.permanentAdministratorIds();
     return administrators.length === 1 && administrators[0] === userId;
   }
 
@@ -5580,8 +5662,11 @@ export class Workspace extends DurableObject<Env> {
     return this.administerAgents(credentials, async () => {
       if (!(await this.store.isAgent(agentId))) return "not found";
       const listened = await this.store.roomsListened(agentId);
+      // Deleting takes the agent out of every room before anyone hears of it, so whom that reaches is
+      // asked while its rooms still hold it, as the asking afterwards would hold everyone out.
+      const beyond = await this.store.stayGuestsBeyond(agentId, Date.now());
       await this.store.deleteAgent(agentId, new Date().toISOString());
-      await this.publishPerson(agentId);
+      await this.publishPerson(agentId, beyond);
       for (const { room: { listener: _, ...room }, memberIds } of listened) this.tell(memberIds, { type: "room.saved", room });
       return "deleted";
     });
@@ -6096,6 +6181,11 @@ export class Workspace extends DurableObject<Env> {
    */
   async scheduledWriter(roomId: RoomId, writerId: UserId, authorizedAt?: string): Promise<User | "claimed since" | null> {
     const writer = (await this.store.roomMember(roomId, writerId))?.member ?? null;
+    // The room alarm can run before the workspace has swept an expired guest's membership.
+    if (writer) {
+      const stay = await this.store.guestStayOf(writerId);
+      if (stay && (stay.roomId !== roomId || stay.untilAt <= Date.now())) return null;
+    }
     return writer && authorizedAt !== undefined && (await this.store.claimedSince(writerId, authorizedAt)) ? "claimed since" : writer;
   }
 
@@ -6310,7 +6400,7 @@ export class Workspace extends DurableObject<Env> {
         if (queued) await this.revocationsQueued(now);
       }
       const listed = await this.directoryUser(banned ?? person);
-      if (banned) this.broadcast({ type: "user.updated", user: listed });
+      if (banned) await this.announce(listed);
       return listed;
     });
   }
@@ -6350,8 +6440,11 @@ export class Workspace extends DurableObject<Env> {
         this.knownBannedAddresses = null;
         if (queued) await this.revocationsQueued(now);
       }
+      // Banned guests are absent from the expiry schedule. With no reconnect queued to wake
+      // the outbox, restore the next deadline before a new session can outlive its stay.
+      if (unbanned && !queued) await this.scheduleDelivery();
       const listed = await this.directoryUser(unbanned ?? person);
-      if (unbanned) this.broadcast({ type: "user.updated", user: listed });
+      if (unbanned) await this.announce(listed);
       return listed;
     });
   }
@@ -6458,7 +6551,7 @@ export class Workspace extends DurableObject<Env> {
     pushEndpoint: string | null,
     memberfulSite: string | null,
     origin?: string,
-  ): Promise<YourProfile | "email address taken" | "password needed" | SignInElsewhere | "name reserved" | NameRefusal | "username taken" | null> {
+  ): Promise<YourProfile | "email address taken" | "password needed" | SignInElsewhere | "name reserved" | NameRefusal | "username taken" | "another guest's name" | "guest's name too long" | "guest's name blank" | null> {
     let notifyAddresses: Array<string | null> | null = null;
     const result = await this.closingSockets(async () => {
       // Checked in line, unlike most changes: a password reset ahead of it ends their sessions, and a
@@ -6485,6 +6578,15 @@ export class Workspace extends DurableObject<Env> {
         return "blocked words";
       }
       if (profile.username !== person.username && profile.username !== null && (await this.usernameTaken(profile.username, user.id))) return "username taken";
+      // Keep the same name limits when editing a guest as when inviting one.
+      if (session.guest && profile.name.length > MAX_GUEST_NAME_LENGTH && (await this.stayOf(user.id))) return "guest's name too long";
+      if (session.guest && profile.name.trim() === "" && (await this.stayOf(user.id))) return "guest's name blank";
+      if (
+        session.guest &&
+        profile.name !== person.name &&
+        (await this.store.unexpiredGuestStays(Date.now())).some(({ userId, name }) => userId !== user.id && sameName(name, profile.name))
+      )
+        return "another guest's name";
       // Read again here, since a reset ahead of this in line, or another change, can have replaced the password checked.
       if (person.password && changesSignIn(person, changes.emailAddress, passwordDigest !== null) && (await this.store.signInOf(user.id))?.passwordDigest !== checked) {
         return "password needed";
@@ -6520,7 +6622,7 @@ export class Workspace extends DurableObject<Env> {
       }
       if (passwordDigest !== null) notifyAddresses = [person.emailAddress, profile.emailAddress];
       const changed = { ...person, ...profile, password: person.password || passwordDigest !== null, accounts: unlinked ? [] : person.accounts, updatedAt: at };
-      if (listed) this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
+      if (listed) await this.announce(await this.directoryUser(changed));
       return this.yourProfile(changed, session);
     });
     if (notifyAddresses) await this.notifyPasswordChanged(notifyAddresses, origin);
@@ -6562,7 +6664,7 @@ export class Workspace extends DurableObject<Env> {
         await this.store.changeAvatar(user.id, avatar, previous, updatedAt, now);
         if (previous) await this.wakeAt(now);
         const changed = { ...person, avatar, updatedAt };
-        this.broadcast({ type: "user.updated", user: await this.directoryUser(changed) });
+        await this.announce(await this.directoryUser(changed));
         return this.yourProfile(changed, session);
       }),
     );
@@ -6704,6 +6806,10 @@ export class Workspace extends DurableObject<Env> {
       room,
       ...((section || saved.sectionChanged) && { section }),
     });
+    // Existing guests need the new roster even when only the added people receive room.saved.
+    if (saved.addedIds.length || saved.removedIds.length) {
+      this.tell(await this.store.guestDirectoryReaders(roomId, saved.removedIds, Date.now()), { type: "directory.changed" });
+    }
     // Whoever it puts in has heard nothing of a hang going on there.
     const hang = saved.addedIds.length > 0 ? await this.store.liveHang(roomId) : null;
     if (hang) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle: hang });
@@ -6714,13 +6820,111 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Adds a guest of room `roomId`, named `name`, whose stay ends at `until`, for whoever `credentials`
+   * signs in as: "not found" as for its settings, "forbidden" unless they can change the room, "taken"
+   * for a name one of its guests stays under already, "agent's name" for a name that's an agent's, as
+   * signing in with just a name hears it, or null without a valid session. The guest is in that room
+   * and nothing else. The administrator shares a sign-in link that works only during the stay,
+   * whatever the sign-in's flag says. Everyone's workspace sockets hear of them.
+   */
+  async addGuest(credentials: Credentials, roomId: RoomId, name: string, until: string): Promise<RoomGuest | "not found" | "forbidden" | "taken" | "agent's name" | "passed" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.oneAtATime(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
+      const found = await this.store.roomToChange(roomId, user.id);
+      if (!found) return "not found";
+      if (!found.canAdminister) return "forbidden";
+      // Keep active guest names distinct from one another and from agents.
+      if (await this.takesAgentsName(null, name)) return "agent's name";
+      const now = Date.now();
+      const untilAt = Date.parse(until);
+      if (!(untilAt > now)) return "passed";
+      if ((await this.store.unexpiredGuestStays(now)).some(({ name: stayName }) => sameName(stayName, name))) return "taken";
+      const guest = { id: sortableId(), name };
+      await this.store.addGuest(guest, roomId, untilAt, new Date(now).toISOString());
+      await this.publishPerson(guest.id);
+      // The alarm lapses the stay when it ends, which the next delivery is set for here.
+      await this.scheduleDelivery();
+      return { userId: guest.id, name, untilAt: new Date(untilAt).toISOString() };
+    });
+  }
+
+  /**
+   * Extends the stay of guest `userId` in room `roomId`, whose settings `credentials` signs in to, to
+   * end at `until` instead: "not found" unless they can change the room and the guest's stay is in it
+   * and hasn't ended, for whose person has been removed, or null without a valid session. Everyone's
+   * workspace sockets hear of it.
+   */
+  async extendGuestStay(credentials: Credentials, roomId: RoomId, userId: UserId, until: string): Promise<RoomGuest | "not found" | "forbidden" | "passed" | "not later" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.oneAtATime(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
+      if (!(await this.store.roomToChange(roomId, user.id))?.canAdminister) return "forbidden";
+      const now = Date.now();
+      const untilAt = Date.parse(until);
+      if (!(untilAt > now)) return "passed";
+      // A stay whose time has passed is none to extend, its name free for another guest to take, so
+      // extending it would sign one of them in as the other: it answers as one nobody has.
+      if (!(await this.store.extendGuestStay(userId, roomId, untilAt, now))) {
+        const stay = await this.store.guestStayOf(userId);
+        return stay?.roomId === roomId && stay.untilAt > now && untilAt <= stay.untilAt ? "not later" : "not found";
+      }
+      const person = await this.store.person(userId);
+      // The alarm lapses the stay when its new end passes, which the next delivery is set for here.
+      await this.scheduleDelivery();
+      await this.publishPerson(userId);
+      return person && { userId, name: person.name, untilAt: new Date(untilAt).toISOString() };
+    });
+  }
+
+  /**
+   * Ends the stay of guest `userId` in room `roomId`, whose settings `credentials` signs in to, now: as
+   * their expiry does, their sessions end, their sockets close for good, here at once and in every room
+   * they're in through the outbox, and the row their directory keeps says they were removed. "not found"
+   * unless whoever asks can change the room and their stay is in it, or null without a valid session.
+   */
+  async endGuestStay(credentials: Credentials, roomId: RoomId, userId: UserId): Promise<"ended" | "not found" | "forbidden" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.closingSockets(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
+      if (!(await this.store.roomToChange(roomId, user.id))?.canAdminister) return "forbidden";
+      // A stay that has passed, or that was in another room, is not theirs to end here.
+      const stay = await this.store.guestStayOf(userId);
+      if (stay?.roomId !== roomId || stay.untilAt <= Date.now()) return "not found";
+      const now = Date.now();
+      // As when a stay lapses, until the database says it queued nothing.
+      let queued = true;
+      try {
+        queued = await this.sessions.change(
+          (session) => session.user.id === userId,
+          () => this.store.endGuestStay(userId, roomId, now, CloseCode.Revoked, now, new Date(now).toISOString()),
+        );
+      } finally {
+        // Whether or not it saved: the app connects them again if they're still signed in.
+        this.closeSockets(userId, CloseCode.Revoked);
+        if (queued) await this.revocationsQueued(now);
+      }
+      await this.publishPerson(userId);
+      return "ended";
+    });
+  }
+
+  /** The stay of the person `userId` as one of the guests of one room, which bounds what they reach, or null while they have none. */
+  private async stayOf(userId: UserId): Promise<{ roomId: RoomId } | null> {
+    return this.store.guestStayOf(userId);
+  }
+
+  /**
    * Takes the person `credentials` signs in out of private room `roomId`, by their own choice: "not
    * found" as for its settings, "open" for an open room, which takes in everyone, "can change" for whoever
    * can change it, whose settings take them out, and who may be the last who can, "last" when nobody else
    * could open it then, or null without a valid session. Their sockets there are told to reconnect, and
    * find it gone, and it leaves their sidebars.
    */
-  async leaveRoom(credentials: Credentials, roomId: RoomId): Promise<"left" | "not found" | "open" | "can change" | "last" | null> {
+  async leaveRoom(credentials: Credentials, roomId: RoomId): Promise<"left" | "not found" | "open" | "can change" | "guest" | "last" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.closingSockets(async () => {
@@ -6728,6 +6932,8 @@ export class Workspace extends DurableObject<Env> {
       if (!found) return "not found";
       if (found.room.kind !== "closed") return "open";
       if (found.canAdminister) return "can change";
+      // A guest of one room leaving it would strand their stay, which is what they reach.
+      if (await this.stayOf(user.id)) return "guest";
       if (!(await this.store.anotherPersonInRoom(roomId, user.id))) return "last";
       const now = Date.now();
       try {
@@ -6737,6 +6943,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell([user.id], { type: "room.gone", roomId });
+      this.tell(await this.store.guestDirectoryReaders(roomId, [], Date.now()), { type: "directory.changed" });
       await this.tellUnreadThreads(roomId, [user.id]);
       return "left";
     });
@@ -6792,6 +6999,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell(memberIds, { type: "room.gone", roomId });
+      if (found.kind !== "direct") this.tell(await this.store.heldByStays(memberIds), { type: "directory.changed" });
       await this.tellUnreadThreads(roomId, memberIds, followerIds);
       return "deleted";
     });
@@ -6817,7 +7025,7 @@ export class Workspace extends DurableObject<Env> {
     const { on: pushing } = await webPush(this.env);
     // @here notifies those who are active, as presence has them now, which pushes and counts its mentions.
     const activeIds = events.some((event) => event.message?.notifies === "here") ? [...this.presence.active()] : [];
-    const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env), activeIds, this.notifyingIds());
+    const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env), Date.now(), activeIds, this.notifyingIds());
     const { marks, active, pushes, notifications, webhooks, asks, threads } = applied;
     for (const [userId, mark] of marks) this.tell([userId], mark === null ? { type: "room.read", roomId } : { type: "room.unread", roomId, ...mark });
     for (const { threadId, userIds } of threads.followed) this.tell(userIds, { type: "thread.follow", roomId, threadId, following: true });
@@ -6834,7 +7042,7 @@ export class Workspace extends DurableObject<Env> {
    * nor one who has paused their notifications since.
    */
   async pushable(id: number): Promise<boolean> {
-    return this.store.pushable(id);
+    return this.store.pushable(id, Date.now());
   }
 
   /**
@@ -6843,7 +7051,7 @@ export class Workspace extends DurableObject<Env> {
    * with requests of its own, so a room hands a big room's pushes over a call at a time.
    */
   async sendRoomPushes(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
-    const gone = await sendPushes(this.env, pushes, (id) => this.store.pushable(id));
+    const gone = await sendPushes(this.env, pushes, (id) => this.pushable(id));
     if (gone.length > 0) await this.forgetPushSubscriptions(gone);
   }
 
@@ -6924,11 +7132,13 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Rooms still on the previous deployment omit the writer in both mention lookups.
+   *
    * The people of `ids` who exist, whatever their status, for a room naming the people a message
    * mentions.
    */
-  async mentionedPeople(ids: UserId[]): Promise<User[]> {
-    return this.store.peopleWithIds(ids);
+  async mentionedPeople(ids: UserId[], writerId: UserId | null = null): Promise<User[]> {
+    return this.store.mentionedPeople(ids, writerId);
   }
 
   /**
@@ -6936,8 +7146,8 @@ export class Workspace extends DurableObject<Env> {
    * text: an open room by its name, and a private one as "private room", since not everyone who reads
    * the text, in a notification or a search, is in it.
    */
-  async mentionedRooms(ids: RoomId[]): Promise<MentionRoom[]> {
-    return (await this.store.mentionedRooms(ids)).map(({ id, name }) => ({ id, name: name ?? PRIVATE_ROOM_NAME }));
+  async mentionedRooms(ids: RoomId[], writerId: UserId | null = null): Promise<MentionRoom[]> {
+    return (await this.store.mentionedRooms(ids, writerId)).map(({ id, name }) => ({ id, name: name ?? PRIVATE_ROOM_NAME }));
   }
 
   /**
@@ -7174,6 +7384,8 @@ export class Workspace extends DurableObject<Env> {
     const authorizedAt = Date.now();
     const session = await this.session(credentials);
     if (!session) return null;
+    const stay = await this.store.guestStayOf(session.user.id);
+    if (stay && stay.roomId !== roomId) return { user: session.user, sessionId: session.id, member: false, banned: false, authorizedAt };
     // From the database rather than what `isBanned` keeps, which a ban saving now hasn't changed yet.
     const { member, banned } = await this.store.roomAccess(roomId, session.user.id, credentials.client.ip, session.id);
     return { user: session.user, sessionId: session.id, member, banned, authorizedAt };
@@ -7210,6 +7422,9 @@ export class Workspace extends DurableObject<Env> {
     await this.deletePictures(DELIVERIES_PER_RUN - revocations - purges - reindexes - joinLines);
     await this.checkMemberships();
     await this.checkSsoAccounts();
+    // What the sweep lapses keeps within the run's budget, its deliveries accounted for, so a crowd of
+    // stays ending at once can't spend past what the plan allows an invocation.
+    await this.lapseDueGuestStays(DELIVERIES_PER_RUN - revocations - purges - reindexes);
     await this.scheduleDelivery();
   }
 
@@ -7354,6 +7569,44 @@ export class Workspace extends DurableObject<Env> {
       for (const tag of closing) this.closeSockets(tag, CloseCode.Reconnect);
       if (done?.queued ?? true) await this.revocationsQueued(now);
     }
+  }
+
+  /**
+   * Lapses the stays of the guests of one room whose time has passed, at most one run's worth
+   * (`GUEST_STAYS_LAPSED_AT_ONCE`), and only while the run's budget (`budget`, its deliveries already
+   * spent) covers what each lapse costs (`COSTS_PER_LAPSED_STAY`), so their sessions end, their sockets
+   * close and their rows say they were removed. Any left wait for the next run: the alarm is set for the
+   * stay that ends next, whose time has passed already, so it wakes at once for the rest.
+   */
+  private async lapseDueGuestStays(budget: number): Promise<void> {
+    await this.oneAtATime(async () => {
+      const most = Math.min(GUEST_STAYS_LAPSED_AT_ONCE, Math.floor(budget / COSTS_PER_LAPSED_STAY));
+      if (most <= 0) return;
+      const due = await this.store.lapsedGuestStays(Date.now(), most);
+      for (const userId of due) await this.lapseGuestStay(userId);
+    });
+  }
+
+  /**
+   * Lapses the stay of guest `userId`, whose time has passed or which an administrator has just ended:
+   * all their sessions end, and their sockets close for good, here at once and in every room they're in
+   * through the outbox, as removing them closes them. Everyone's workspace sockets hear of it.
+   */
+  private async lapseGuestStay(userId: UserId): Promise<void> {
+    const now = Date.now();
+    // As when removing someone, until the database says it queued nothing.
+    let queued = true;
+    try {
+      queued = await this.sessions.change(
+        (session) => session.user.id === userId,
+        () => this.store.lapseGuestStay(userId, CloseCode.Revoked, now, new Date(now).toISOString()),
+      );
+    } finally {
+      // Whether or not it saved: the app connects them again if they're still signed in.
+      this.closeSockets(userId, CloseCode.Revoked);
+      if (queued) await this.revocationsQueued(now);
+    }
+    await this.publishPerson(userId);
   }
 
   /**

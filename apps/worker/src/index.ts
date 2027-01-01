@@ -36,6 +36,7 @@ import {
   PASSWORD_RESET_CODE_WRONG,
   PASSWORD_RESETS_LIMITED,
   PASSWORD_WITH_MEMBERFUL,
+  guestsNameTaken,
   isPasswordTooLong,
   isReservedName,
   isRoomId,
@@ -51,6 +52,8 @@ import {
   parseFavoriteOrder,
   parseInvolvementChange,
   parseMemberfulDisconnection,
+  parseGuestChange,
+  parseNewGuest,
   parseMemberfulCodeSignIn,
   parseMemberfulConnectionCodeRequest,
   parseMembersChange,
@@ -92,6 +95,7 @@ import {
   type Favorites,
   type FollowedThread,
   type FollowedThreads,
+  type GuestAnswer,
   type Involvement,
   type Me,
   type MemberfulAccount,
@@ -672,6 +676,7 @@ async function changeRole(request: Request, env: Env, userId: UserId): Promise<R
   if (person === "forbidden") return problem(403, "Only administrators can change people's roles");
   if (person === "not found") return problem(404, "Not found");
   if (!change) return problem(400, "Expected a role");
+  if (person === "guest") return problem(403, "A guest with a temporary stay can't be an administrator");
   if (person === "own role") return problem(403, "Administrators can't change their own role");
   if (person === "bot") return problem(403, "Bots' roles can't be changed");
   return json({ user: person } satisfies ChangedPerson);
@@ -900,6 +905,9 @@ async function changeProfile(request: Request, env: Env): Promise<Response> {
   if (yours === "agent's name") return problem(422, agentsName(rest.name!));
   if (yours === "blocked words") return problem(422, BLOCKED_WORDS_REFUSED);
   if (yours === "username taken") return problem(422, USERNAME_TAKEN);
+  if (yours === "another guest's name") return problem(422, guestsNameTaken(rest.name!));
+  if (yours === "guest's name blank" || yours === "guest's name too long")
+    return problem(422, `Your name must be 1 to ${MAX_NAME_LENGTH} characters`);
   if (yours === "password needed") return problem(422, currentPassword ? CURRENT_PASSWORD_WRONG : CURRENT_PASSWORD_NEEDED);
   return profileAnswer(yours, env, memberfulSite);
 }
@@ -1631,6 +1639,9 @@ async function startDirect(request: Request, env: Env): Promise<Response> {
   if (typeof direct === "string") return problem(422, direct);
   const started = await workspace(env).startDirect(credentials, direct.userIds);
   if (!started) return problem(401, "Not signed in");
+  if (started === "forbidden") return problem(403, "You're a guest of one room, so direct messages aren't yours to start");
+  if (started === "unavailable")
+    return problem(422, "They're a guest of one room, whose stay is the one room they reach, so a direct message with them isn't yours to start");
   if ("refusedBy" in started) return problem(403, notTakingDirects(started.refusedBy));
   return json({ room: started.room } satisfies StartedDirect, { status: started.started ? 201 : 200 });
 }
@@ -1725,7 +1736,64 @@ async function leaveRoom(request: Request, env: Env, roomId: RoomId): Promise<Re
   if (left === "not found") return problem(404, ROOM_NOT_FOUND);
   if (left === "open") return problem(403, "Everyone is in an open room, so nobody can leave it");
   if (left === "can change") return problem(403, "You can change this room, so take yourself out in its settings");
+  if (left === "guest") return problem(403, "You're a guest of this room, so only whoever added you can take you out");
   if (left === "last") return problem(403, "Nobody else could open this room, so you can't leave it");
+  return new Response(null, { status: 204 });
+}
+
+/**
+ * Adds a guest to a room, as its settings' guests panel asks: a name, and when their stay ends. 404
+ * unless whoever asks is in the room, 403 unless they can change it, 422 for a name it can't read, one
+ * of its guests stays under already, or a time that has passed, and 401 without a valid session.
+ */
+async function addGuest(request: Request, env: Env, roomId: string): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  if (!isRoomId(roomId)) return problem(400, "invalid room ID");
+  const stay = parseNewGuest(await jsonBodyOf(request));
+  if (typeof stay === "string") return problem(422, stay);
+  const guest = await workspace(env).addGuest(credentials, roomId, stay.name, stay.until);
+  if (!guest) return problem(401, "Not signed in");
+  if (guest === "not found") return problem(404, ROOM_NOT_FOUND);
+  if (guest === "forbidden") return problem(403, "Only administrators can add guests to it");
+  if (guest === "agent's name") return problem(422, agentsName(stay.name));
+  if (guest === "taken") return problem(422, `${stay.name} is already one of this room's guests`);
+  if (guest === "passed") return problem(422, "Pick a time that hasn't passed yet");
+  return json({ guest } satisfies GuestAnswer, { status: 201 });
+}
+
+/**
+ * Extends the stay of a room's guest `userId`, as its settings' guests panel asks, answering the guest:
+ * 404 unless whoever asks can change the room and their stay is in it, 422 for a time that has passed,
+ * and 401 without a valid session.
+ */
+async function extendGuestStay(request: Request, env: Env, roomId: string, userId: UserId): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  if (!isRoomId(roomId)) return problem(400, "invalid room ID");
+  const change = parseGuestChange(await jsonBodyOf(request));
+  if (typeof change === "string") return problem(422, change);
+  const guest = await workspace(env).extendGuestStay(credentials, roomId, userId, change.until);
+  if (!guest) return problem(401, "Not signed in");
+  if (guest === "not found") return problem(404, ROOM_NOT_FOUND);
+  if (guest === "not later") return problem(422, "Pick a time after the current stay ends");
+  if (guest === "forbidden") return problem(403, "Only administrators can extend a guest's stay");
+  if (guest === "passed") return problem(422, "Pick a time that hasn't passed yet");
+  return json({ guest } satisfies GuestAnswer);
+}
+
+/**
+ * Ends the stay of a room's guest `userId`, as its settings' guests panel asks, answering 204: 404
+ * unless whoever asks can change the room and their stay is in it, and 401 without a valid session.
+ */
+async function endGuestStay(request: Request, env: Env, roomId: string, userId: UserId): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return problem(401, "Not signed in");
+  if (!isRoomId(roomId)) return problem(400, "invalid room ID");
+  const ended = await workspace(env).endGuestStay(credentials, roomId, userId);
+  if (!ended) return problem(401, "Not signed in");
+  if (ended === "not found") return problem(404, ROOM_NOT_FOUND);
+  if (ended === "forbidden") return problem(403, "Only administrators can end a guest's stay");
   return new Response(null, { status: 204 });
 }
 
@@ -2031,6 +2099,15 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   if (membership && request.method === "DELETE") return () => (isRoomId(membership[1]!) ? leaveRoom(request, env, membership[1]!) : problem(404, ROOM_NOT_FOUND));
   const members = pathname.match(/^\/api\/rooms\/([^/]+)\/members$/);
   if (members && request.method === "PATCH") return () => (isRoomId(members[1]!) ? changeMembers(request, env, members[1]!) : problem(404, ROOM_NOT_FOUND));
+  const guests = pathname.match(/^\/api\/rooms\/([^/]+)\/guests$/);
+  if (guests && request.method === "POST") return () => addGuest(request, env, guests[1]!);
+  const guest = pathname.match(/^\/api\/rooms\/([^/]+)\/guests\/([^/]+)$/);
+  // Guest ids are user ids, which never need percent-encoding, so an encoded segment names none.
+  if (guest) {
+    const [roomId, userId] = [guest[1]!, guest[2]!];
+    if (request.method === "PUT") return () => (isRoomId(roomId) ? extendGuestStay(request, env, roomId, userId) : problem(404, ROOM_NOT_FOUND));
+    if (request.method === "DELETE") return () => (isRoomId(roomId) ? endGuestStay(request, env, roomId, userId) : problem(404, ROOM_NOT_FOUND));
+  }
   const uploads = pathname.match(/^\/api\/rooms\/([^/]+)\/uploads$/);
   if (uploads && request.method === "POST") return () => (isRoomId(uploads[1]!) ? startUpload(request, env, uploads[1]!) : problem(404, ROOM_NOT_FOUND));
   // A file's key never needs percent-encoding either, so an encoded segment names no upload.

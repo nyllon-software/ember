@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { ASSISTANT_ID, ASSISTANT_NAME, type Me, type RoomChanges, type RoomIconName, type RoomId, type RoomSettings, type SectionChoice, type SharedRoom, type User, type UserId } from "@ember/protocol";
+import { ASSISTANT_ID, ASSISTANT_NAME, type Me, type RoomChanges, type RoomGuest, type RoomIconName, type RoomId, type RoomSettings, type SectionChoice, type SharedRoom, type User, type UserId } from "@ember/protocol";
 import { Button } from "@/components/ui/button";
 import { useAccount } from "@/hooks/use-account";
 import { PeopleContext } from "@/hooks/use-directory";
@@ -11,6 +11,7 @@ import { ApiError, changeRoom, CONFIRM_LEAVE, deleteRoom, fetchRoomSettings, isS
 import type { RoomAnswer } from "@/lib/room-list";
 import { HangsContext } from "./hang-button";
 import { AccessSwitch, CheckMark, RoomForm, withChoice } from "./room-form";
+import { RoomGuests } from "./room-guests";
 import { workspaceSectionPath } from "./settings-navigation";
 import { PageHeading, Panel, SettingsPage } from "./settings-page";
 import { UnsavedChanges } from "./unsaved-changes";
@@ -102,6 +103,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   const live = useContext(HangsContext).live[roomId] !== undefined;
   // Saving or deleting, either of which keeps both buttons from being pressed until it answers.
   const [busy, setBusy] = useState(false);
+  const [addingGuest, setAddingGuest] = useState(false);
   // The form the page opened on, which the Everyone switch can move away from and back to, or the one
   // last saved.
   const [opened, setOpened] = useState(access);
@@ -190,6 +192,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
   };
 
   const save = () => {
+    if (addingGuest) return;
     setBusy(true);
     send().then((left) => {
       if (!mounted.current) return;
@@ -244,6 +247,23 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
       if (mounted.current) navigate("/");
     }, failed);
   };
+
+  /** Shows a guest as their stay's answer named them, adding one who isn't listed yet, in place, and keeping them in the private form's chosen, whose saving would otherwise take their membership out. */
+  const guestSaved = (guest: RoomGuest, added: boolean) => {
+    setSettings((settings) => {
+      if (!settings) return settings;
+      const listed = settings.people.some((person) => person.id === guest.userId);
+      const people = listed
+        ? settings.people.map((person) => (person.id === guest.userId ? { ...person, guestUntil: guest.untilAt } : person))
+        : [...settings.people, { id: guest.userId, name: guest.name, member: true, guestUntil: guest.untilAt }];
+      return { ...settings, people };
+    });
+    if (added) setChosen((chosen) => (chosen.has(guest.userId) ? chosen : new Set([...chosen, guest.userId])));
+  };
+
+  /** Stops marking a guest whose stay has ended, which takes them out of the list once the server has heard of it. */
+  const guestEnded = (userId: UserId) =>
+    setSettings((settings) => settings && { ...settings, people: settings.people.map((person) => (person.id === userId ? { ...person, guestUntil: undefined } : person)) });
 
   const open = access === "open";
   const flip = () => navigate(roomSettingsPath(open ? "closed" : "open", roomId), { replace: true });
@@ -315,7 +335,7 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
             hangs={hangsRow}
             channelMentions={channelMentionsRow}
             listener={listenerField}
-            saving={busy}
+            saving={busy || addingGuest}
             onSave={save}
             ref={roomForm}
           />
@@ -329,12 +349,25 @@ export function RoomSettingsPage({ roomId, access, me, askForRoom, onMissing, on
           </Button>
         </Panel>
       )}
+      {me.administrator && settings?.canAdminister && (
+        <Panel>
+          <RoomGuests
+            roomId={roomId}
+            guests={settings.people.filter((person) => person.guestUntil !== undefined)}
+            onAdding={setAddingGuest}
+            savingRoom={busy}
+            onSaved={guestSaved}
+            onEnded={guestEnded}
+            onFailed={onFailed}
+          />
+        </Panel>
+      )}
       {settings?.canAdminister && (
         <Panel>
           <DeleteButton label={`Delete ${settings.room.name}`} text={settings.room.name} disabled={busy} onClick={() => goOnceConfirmed(CONFIRM_DELETE, deleteRoom)} />
         </Panel>
       )}
-      <UnsavedChanges changed={changed} stays={stays} onSave={send} onStayAfterSave={showSaved} form={roomForm} />
+      <UnsavedChanges saveDisabled={addingGuest} changed={changed} stays={stays} onSave={send} onStayAfterSave={showSaved} form={roomForm} />
     </SettingsPage>
   );
 }

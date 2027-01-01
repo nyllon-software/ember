@@ -1515,17 +1515,23 @@ const DISCONNECT_IDENTITY = `DELETE FROM identities WHERE user_id = ?1 AND issue
 
 /**
  * The same, for someone signing in with a sign-in link, unless they're no longer active, or are a guest
- * while ?7 says guests can't stay signed in, or the session ?8 names, which showed the link at ?9, has
+ * while ?7 says guests can't stay signed in, or the session ?8 names, which showed the link at ?10, has
  * ended, has ended the links it showed until after then (`EndedByPassword`), is a guest's while ?7 says
  * that, or is neither theirs nor an active administrator's.
  */
 const INSERT_TRANSFERRED_SESSION = `INSERT INTO sessions (id, user_id, token_digest, ip_address, user_agent, last_active_at, created_at, updated_at)
-  SELECT ?1, id, ?2, ?3, ?4, ?5, ?5, ?5 FROM users WHERE id = ?6 AND status = ${ACTIVE} AND (guest = 0 OR ?7 = 1)
+  SELECT ?1, id, ?2, ?3, ?4, ?5, ?5, ?5 FROM users WHERE id = ?6 AND status = ${ACTIVE}
+    AND (guest = 0 OR COALESCE((SELECT until_at > ?9 FROM guest_stays WHERE user_id = users.id), ?7))
     AND EXISTS (SELECT 1 FROM sessions AS showing JOIN users AS shower ON shower.id = showing.user_id
-      WHERE showing.id = ?8 AND showing.transfers_since <= ?9 AND shower.status = ${ACTIVE} AND (shower.guest = 0 OR ?7 = 1)
+      WHERE showing.id = ?8 AND showing.transfers_since <= ?10 AND shower.status = ${ACTIVE}
+        AND (shower.guest = 0 OR COALESCE((SELECT until_at > ?9 FROM guest_stays WHERE user_id = shower.id), ?7))
         AND (shower.id = users.id OR shower.role = ${ADMINISTRATOR}))`;
 
-/** The session a token's digest names, if its person is still active. */
+/**
+ * The session a token's digest names, if its person is still active. When they're a guest of one room,
+ * what `session` says of their stay is asked of guest_stays apart, since it can change while a session
+ * is kept.
+ */
 const SESSION = `SELECT sessions.id AS session_id, sessions.last_active_at, users.id AS user_id, users.name,
     users.role = ${ADMINISTRATOR} AS administrator, users.guest, users.theme
   FROM sessions JOIN users ON users.id = sessions.user_id
@@ -1579,7 +1585,7 @@ const avatarChange = (userId: UserId, avatar: StoredPicture | null, previous: st
  */
 const roomsChange = (agentId: UserId, rooms: RoomId[] | null, now: string): Statement[] =>
   rooms === null
-    ? [statement(`UPDATE agents SET every_open_room = 1 WHERE user_id = ?`, agentId), statement(GRANT_OPEN_ROOMS_TO_USER, agentId, now, now)]
+    ? [statement(`UPDATE agents SET every_open_room = 1 WHERE user_id = ?`, agentId), statement(GRANT_OPEN_ROOMS_TO_USER, agentId, now, now, agentId)]
     : [
         statement(`UPDATE agents SET every_open_room = 0 WHERE user_id = ?`, agentId),
         statement(LEAVE_UNPICKED_ROOMS, agentId, JSON.stringify(rooms)),
@@ -1592,7 +1598,7 @@ const roomsChange = (agentId: UserId, rooms: RoomId[] | null, now: string): Stat
  */
 const botRoomsChange = (botId: UserId, rooms: RoomId[] | null, now: string): Statement[] =>
   rooms === null
-    ? [statement(`UPDATE users SET rooms_picked = NULL WHERE id = ?`, botId), statement(GRANT_OPEN_ROOMS_TO_USER, botId, now, now)]
+    ? [statement(`UPDATE users SET rooms_picked = NULL WHERE id = ?`, botId), statement(GRANT_OPEN_ROOMS_TO_USER, botId, now, now, botId)]
     : [
         statement(`UPDATE users SET rooms_picked = 1 WHERE id = ?`, botId),
         statement(LEAVE_UNPICKED_ROOMS, botId, JSON.stringify(rooms)),
@@ -2584,11 +2590,13 @@ const INSERT_DIRECT = `INSERT INTO rooms (id, kind, creator_id, direct_key, crea
 
 /**
  * Puts the people key ?3 names in DM ?1, as of ?2, if `INSERT_DIRECT` added it, at Campfire's
- * `default_involvement` for a DM, everything.
+ * `default_involvement` for a DM, everything. The guests of one room stay out, whom nobody else's DM
+ * takes out of the room their stay keeps them to.
  */
 const GRANT_DIRECT = `INSERT INTO memberships (room_id, user_id, involvement, created_at, updated_at)
   SELECT ?1, users.id, 'everything', ?2, ?2 FROM users
   WHERE users.id IN (SELECT value FROM json_each(?3)) AND EXISTS (SELECT 1 FROM rooms WHERE id = ?1)
+    AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id)
   ON CONFLICT DO NOTHING`;
 
 /** Everyone a new member's DMs welcome them to, as they join: everyone active but bots and guests. */
@@ -2627,7 +2635,8 @@ const ROOMS_READERS = `SELECT asked.value AS roomId, rooms.kind, rooms.direct_ke
  */
 const DUE_READERS = `SELECT pending_readers.room_id AS roomId, pending_readers.version, rooms.kind, rooms.direct_key AS directKey
   FROM pending_readers LEFT JOIN rooms ON rooms.id = pending_readers.room_id
-  WHERE pending_readers.due_at <= ?1 ORDER BY pending_readers.due_at, pending_readers.room_id LIMIT ?2`;
+  WHERE pending_readers.due_at <= ?1
+  ORDER BY pending_readers.due_at, pending_readers.room_id LIMIT ?2`;
 
 /** A room, with its kind and DM key, as the Workspace keeps them, or none for a room there's no longer. */
 interface ReadersRow {
@@ -3171,7 +3180,8 @@ const pushesOfMessage = (whom: string) => `SELECT push_subscriptions.id, push_su
  * `pushesOfMessage` says, for the rows `memberships` and `users` read: those `whom` picks.
  */
 const reachedByMessage = (whom: string) => `rooms.id = ?1 AND ?4 > rooms.applied_seq AND memberships.user_id <> ?2 AND memberships.created_at <= ?7 AND users.status = ${ACTIVE}
-    AND (users.guest = 0 OR ?5 = 1) AND ${notPaused("?6")} AND memberships.user_id NOT IN (SELECT value FROM json_each(?3)) AND NOT ${blockedBy("?2")}
+    AND (users.guest = 0 OR EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id AND guest_stays.room_id = rooms.id AND guest_stays.until_at > CAST(round(unixepoch(?6, 'subsec') * 1000) AS INTEGER))
+      OR (?5 = 1 AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id))) AND ${notPaused("?6")} AND memberships.user_id NOT IN (SELECT value FROM json_each(?3)) AND NOT ${blockedBy("?2")}
     AND ${whom}`;
 
 /**
@@ -3362,7 +3372,8 @@ const NOTIFIES_ROOM = `SELECT rooms.kind = 'open' AND users.guest = 0 AS everyon
  * past ?2, now. Its id is never another's, as AUTOINCREMENT numbers them.
  */
 const PUSHABLE = `SELECT 1 FROM push_subscriptions JOIN users ON users.id = push_subscriptions.user_id
-  WHERE push_subscriptions.id = ?1 AND users.status = ${ACTIVE} AND ${notPaused("?2")}`;
+  WHERE push_subscriptions.id = ?1 AND users.status = ${ACTIVE}
+    AND (users.guest = 0 OR NOT EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id AND guest_stays.until_at <= ?3)) AND ${notPaused("?2")}`;
 
 /** A subscription a push goes to, and the count it sets the badge to. */
 export interface DeliveryRow {
@@ -4186,6 +4197,19 @@ const forgettingSearches = (userId: UserId): Statement[] => [
   statement(`DELETE FROM searches WHERE user_id = ?`, userId),
 ];
 
+/**
+ * What lapsing a guest's stay writes before it marks them deactivated: the closing of their sockets in
+ * every room they're in, their sessions' end, and their forgotten recent searches and push
+ * subscriptions, as removing them closes and forgets them.
+ */
+const lapsedStayStatements = (userId: UserId, code: CloseCode, dueAt: number, now: string): Statement[] => [
+  // Before their sessions go, which it finds their sockets by.
+  statement(QUEUE_PERSON_SESSION_REVOCATIONS, SESSION_TAG_PREFIX, code, dueAt, userId),
+  statement(`DELETE FROM sessions WHERE user_id = ?`, userId),
+  ...forgettingSearches(userId),
+  statement(`DELETE FROM push_subscriptions WHERE user_id = ?`, userId),
+];
+
 /** A recent search from its key, or null for one that isn't a search. */
 function recentSearchOf(key: string): Search | null {
   try {
@@ -4353,15 +4377,31 @@ export const ACTIVE_PEOPLE_IN_ROOM = `SELECT users.id, users.name, memberships.u
   FROM users LEFT JOIN memberships ON memberships.room_id = ? AND memberships.user_id = users.id
   WHERE users.status = ${ACTIVE} AND users.agent_access IS NOT 'admin-dms' ORDER BY lower(users.name), users.id`;
 
+/** The room ?1's members alone, which its settings list the guests of one room, whose directory is its people too. */
+const STAY_PEOPLE_IN_ROOM = `SELECT users.id, users.name, 1 AS member
+  FROM memberships JOIN users ON users.id = memberships.user_id
+  WHERE memberships.room_id = ? AND users.status = ${ACTIVE} ORDER BY lower(users.name), users.id`;
+
 /** The people with the ids in a JSON array, whatever their status. */
 export const PEOPLE_WITH_IDS = `SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?))`;
+
+// Resolve attachments in one query per kind. A stay restricts even hand-written IDs, and
+// removing the writer from the room or reaching the deadline closes both lookups.
+const UNAVAILABLE_STAY = `guest_stays.until_at <= ?3 OR NOT EXISTS (
+  SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = ?2)`;
+const MENTIONED_PEOPLE = `${PEOPLE_WITH_IDS}
+  AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE user_id = ?2 AND (
+    ${UNAVAILABLE_STAY} OR NOT EXISTS (
+      SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = users.id)))`;
 
 /**
  * The rooms but DMs a JSON array ? names, each with its name if it's open, which everyone is in, and
  * otherwise with none: a private room's name isn't read for whoever may read what mentions it.
  */
 const MENTIONED_ROOMS = `SELECT id, CASE WHEN kind = 'open' THEN name END AS name FROM rooms
-  WHERE id IN (SELECT value FROM json_each(?)) AND kind <> 'direct'`;
+  WHERE id IN (SELECT value FROM json_each(?1)) AND kind <> 'direct'
+    AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE user_id = ?2 AND (
+      ${UNAVAILABLE_STAY} OR guest_stays.room_id <> rooms.id))`;
 
 /**
  * The people a JSON array ?1 names whom ?2 can start a DM with, whatever their status: anyone, but an AI
@@ -4438,9 +4478,13 @@ const ROOM_TO_DELETE = `SELECT rooms.kind, ${CAN_ADMINISTER}
 // backends bind at most 100 values a statement. A WHERE clause comes before each ON CONFLICT, which
 // SQLite would otherwise read as part of a join.
 
-/** Puts someone new in every open room. */
+/**
+ * Puts someone new in every open room, unless a stay of a guest of one room holds them, whose rooms
+ * their stay bounds: unbanning or letting back a suspended guest puts them in none.
+ */
 const GRANT_OPEN_ROOMS_TO_USER = `INSERT INTO memberships (room_id, user_id, created_at, updated_at)
-  SELECT id, ?, ?, ? FROM rooms WHERE kind = 'open' ON CONFLICT DO NOTHING`;
+  SELECT id, ?, ?, ? FROM rooms WHERE kind = 'open' AND ? NOT IN (SELECT user_id FROM guest_stays)
+  ON CONFLICT DO NOTHING`;
 
 /**
  * Puts every active person in an open room, keeping the memberships they already have, and answers whom
@@ -4450,11 +4494,12 @@ const GRANT_OPEN_ROOMS_TO_USER = `INSERT INTO memberships (room_id, user_id, cre
 const GRANT_ROOM_TO_ACTIVE_USERS = `INSERT INTO memberships (room_id, user_id, created_at, updated_at)
   SELECT ?, id, ?, ? FROM users WHERE status = ${ACTIVE} AND agent_access IS NOT 'admin-dms' AND rooms_picked IS NULL
     AND NOT EXISTS (SELECT 1 FROM agents WHERE agents.user_id = users.id AND agents.every_open_room = 0)
+    AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id)
   ON CONFLICT DO NOTHING RETURNING user_id`;
 
 /** Puts someone whose ban is lifted in every open room, as joining does, unless they're a chat bot kept to the open rooms picked. */
 const GRANT_OPEN_ROOMS_TO_UNBANNED = `INSERT INTO memberships (room_id, user_id, created_at, updated_at)
-  SELECT rooms.id, users.id, ?2, ?2 FROM rooms, users WHERE rooms.kind = 'open' AND users.id = ?1 AND users.rooms_picked IS NULL ON CONFLICT DO NOTHING`;
+  SELECT rooms.id, users.id, ?2, ?2 FROM rooms, users WHERE rooms.kind = 'open' AND users.id = ?1 AND users.rooms_picked IS NULL AND users.id NOT IN (SELECT user_id FROM guest_stays) ON CONFLICT DO NOTHING`;
 
 /**
  * Adds one of first run's open rooms, made by ?3, unless the workspace has an open room of its name
@@ -4475,7 +4520,9 @@ const OPEN_ROOM_NAMED = `SELECT id, kind, name, icon FROM rooms WHERE kind = 'op
  * of them an AI agent only administrators' direct messages reach, which is in no room.
  */
 const GRANT_ROOM_TO_USERS = `INSERT INTO memberships (room_id, user_id, created_at, updated_at)
-  SELECT ?, id, ?, ? FROM users WHERE id IN (SELECT value FROM json_each(?)) AND agent_access IS NOT 'admin-dms'
+  SELECT ?1, id, ?2, ?3 FROM users WHERE id IN (SELECT value FROM json_each(?4))
+    AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id AND guest_stays.room_id <> ?1)
+  AND agent_access IS NOT 'admin-dms'
   ON CONFLICT DO NOTHING RETURNING user_id`;
 
 /**
@@ -4905,6 +4952,13 @@ export class WorkspaceStore {
     return (await this.db.all(ACTIVE_ADMINISTRATOR, userId)).length > 0;
   }
 
+  /** A guest promoted before stay restrictions cannot take over when the last permanent admin leaves. */
+  async permanentAdministratorIds(): Promise<UserId[]> {
+    return userIdsOf(await this.db.all<UserIdRow>(
+      `${ACTIVE_ADMINISTRATORS} AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id)`,
+    ));
+  }
+
   /** The active administrators' ids. */
   async administratorIds(): Promise<UserId[]> {
     return userIdsOf(await this.db.all<UserIdRow>(ACTIVE_ADMINISTRATORS));
@@ -4941,7 +4995,7 @@ export class WorkspaceStore {
       ),
       ...keeping(administrator.avatar),
       ...rooms.flatMap((room) => [statement(INSERT_FIRST_ROOM, room.id, room.name, administrator.id, now), statement(GRANT_FIRST_ROOM, now, now, room.id)]),
-      statement(GRANT_OPEN_ROOMS_TO_USER, administrator.id, now, now),
+      statement(GRANT_OPEN_ROOMS_TO_USER, administrator.id, now, now, administrator.id),
       statement(INSERT_SESSION, sessionId, administrator.id, tokenDigest, client.ip, client.userAgent, now, now, now),
       statement(OPEN_ROOM_NAMED, rooms[0]!.name),
     ]);
@@ -4982,7 +5036,7 @@ export class WorkspaceStore {
       ),
       ...keeping(person.avatar),
       statement(INSERT_SESSION, sessionId, person.id, tokenDigest, client.ip, client.userAgent, now, now, now),
-      statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now),
+      statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now, person.id),
       queueingJoinLinesOf(person.id, now, joinLinesEverywhere),
       statement(SPEND_EMAIL_LINKS, person.emailAddress),
       ...welcoming(person.id, welcomes, now),
@@ -5036,7 +5090,7 @@ export class WorkspaceStore {
       ),
       ...this.keepingRefresh(account, kept),
       statement(INSERT_IDENTITY_SESSION, sessionId, person.id, tokenDigest, client.ip, client.userAgent, now, account.issuer, kept.sid),
-      statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now),
+      statement(GRANT_OPEN_ROOMS_TO_USER, person.id, now, now, person.id),
       queueingJoinLinesOf(person.id, now, joinLinesEverywhere),
       statement(SPEND_EMAIL_LINKS, person.emailAddress),
       ...welcoming(person.id, welcomes, now),
@@ -5607,8 +5661,177 @@ export class WorkspaceStore {
     await this.db.batch([
       statement(`INSERT INTO users (id, name, guest, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`, user.id, user.name, now, now),
       statement(INSERT_SESSION, sessionId, user.id, tokenDigest, client.ip, client.userAgent, now, now, now),
-      statement(GRANT_OPEN_ROOMS_TO_USER, user.id, now, now),
+      statement(GRANT_OPEN_ROOMS_TO_USER, user.id, now, now, user.id),
     ]);
+  }
+
+  /**
+   * Adds a guest of room `roomId`, whose stay ends at `untilAt`, in one transaction: the person, who has
+   * a name but no way to sign in with a password, their one membership, and the stay that ends their
+   * access, which the alarm lapses once its time has passed.
+   */
+  async addGuest(user: User, roomId: RoomId, untilAt: number, now: string): Promise<void> {
+    await this.db.batch([
+      statement(`INSERT INTO users (id, name, guest, created_at, updated_at) VALUES (?, ?, 1, ?, ?)`, user.id, user.name, now, now),
+      statement(`INSERT INTO memberships (room_id, user_id, created_at, updated_at) VALUES (?, ?, ?, ?)`, roomId, user.id, now, now),
+      statement(`INSERT INTO guest_stays (user_id, room_id, until_at) VALUES (?, ?, ?)`, user.id, roomId, untilAt),
+    ]);
+  }
+
+  /** The stay of the guest `userId`, with the room it reaches and when it ends, or null while they have none. */
+  async guestStayOf(userId: UserId): Promise<{ roomId: RoomId; untilAt: number } | null> {
+    const [row] = await this.db.all<{ room_id: RoomId; until_at: number }>(`SELECT room_id, until_at FROM guest_stays WHERE user_id = ?`, userId);
+    return row ? { roomId: row.room_id, untilAt: row.until_at } : null;
+  }
+
+  /** Which of the people `userIds` names the stay of a guest of one room holds, as starting a DM refuses them. */
+  async heldByStays(userIds: UserId[]): Promise<UserId[]> {
+    if (userIds.length === 0) return [];
+    const rows = await this.db.all<{ user_id: UserId }>(
+      `SELECT guest_stays.user_id FROM guest_stays WHERE guest_stays.user_id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(userIds),
+    );
+    return rows.map((row) => row.user_id);
+  }
+
+  /** Only current guests and those just removed need a new directory. Earlier removals hear nothing. */
+  async guestDirectoryReaders(roomId: RoomId, removedIds: UserId[], now: number): Promise<UserId[]> {
+    const rows = await this.db.all<UserIdRow>(
+      `SELECT user_id FROM guest_stays WHERE room_id = ?1 AND until_at > ?2
+       AND (user_id IN (SELECT value FROM json_each(?3)) OR EXISTS (
+         SELECT 1 FROM memberships WHERE room_id = ?1 AND user_id = guest_stays.user_id))`,
+      roomId,
+      now,
+      JSON.stringify(removedIds),
+    );
+    return userIdsOf(rows);
+  }
+
+  /** Open sign-in guests have no stay. For a room stay both people must still be in that room. */
+  async guestCanSee(viewerId: UserId, personId: UserId): Promise<boolean> {
+    const blocked = await this.db.all(
+      `SELECT 1 FROM guest_stays WHERE user_id = ?1 AND (
+         NOT EXISTS (SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = ?1)
+         OR NOT EXISTS (SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = ?2))`,
+      viewerId,
+      personId,
+    );
+    return blocked.length === 0;
+  }
+
+  /**
+   * The guests of one room a listing of `userId` may not reach, as announcing them holds it from them:
+   * whose stay has passed already, whose tab the outbox closes though they may be reading still, and
+   * whose room no longer includes both them and `userId`, since what happens outside
+   * a guest's room is none of theirs to hear, names of people included.
+   */
+  async stayGuestsBeyond(userId: UserId, now: number): Promise<UserId[]> {
+    return (await this.stayGuestsBeyondEach([userId], now)).get(userId)!;
+  }
+
+  /** Capture all exclusions before deactivation removes memberships, with one query even at the agent limit. */
+  async stayGuestsBeyondEach(userIds: UserId[], now: number): Promise<Map<UserId, UserId[]>> {
+    const beyond = new Map<UserId, UserId[]>();
+    for (const id of userIds) beyond.set(id, []);
+    const rows = await this.db.all<{ listed: UserId; guest: UserId }>(
+      `SELECT listed.value AS listed, guest_stays.user_id AS guest
+       FROM guest_stays JOIN users ON users.id = guest_stays.user_id CROSS JOIN json_each(?1) AS listed
+       WHERE users.status = ${ACTIVE} AND guest_stays.user_id <> listed.value
+         AND (guest_stays.until_at <= ?2
+           OR NOT EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = guest_stays.room_id AND memberships.user_id = guest_stays.user_id)
+           OR NOT EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = guest_stays.room_id AND memberships.user_id = listed.value))`,
+      JSON.stringify([...beyond.keys()]),
+      now,
+    );
+    for (const { listed, guest } of rows) beyond.get(listed)!.push(guest);
+    return beyond;
+  }
+
+  /**
+   * Active guest names reserved until the corresponding stay ends.
+   */
+  async unexpiredGuestStays(now: number): Promise<Array<{ userId: UserId; name: string }>> {
+    return this.db.all(
+      `SELECT guest_stays.user_id AS userId, users.name FROM guest_stays JOIN users ON users.id = guest_stays.user_id
+       WHERE guest_stays.until_at > ? AND users.status = ${ACTIVE}`,
+      now,
+    );
+  }
+
+  /**
+   * Raises the stay of guest `userId` in room `roomId` to end at `untilAt`, answering whether it did:
+   * a stay whose time has passed is none to raise, since its name has been another guest's to take
+   * already, and raising it would sign one of them in as the other; and a stay of someone whose person
+   * was removed, banned or suspended stays as it is, since extending it wouldn't let them back in.
+   */
+  async extendGuestStay(userId: UserId, roomId: RoomId, untilAt: number, now: number): Promise<boolean> {
+    const [row] = await this.db.all(
+      `UPDATE guest_stays SET until_at = ?3 WHERE user_id = ?1 AND room_id = ?2
+       AND guest_stays.until_at > ?4 AND guest_stays.until_at < ?3
+       AND EXISTS (SELECT 1 FROM users WHERE users.id = guest_stays.user_id AND users.status = ${ACTIVE})
+       RETURNING user_id`,
+      userId,
+      roomId,
+      untilAt,
+      now,
+    );
+    return row !== undefined;
+  }
+
+  /** The guests of one room whose stays have ended and who are still active, oldest first, at most `most` of them. */
+  async lapsedGuestStays(now: number, most: number): Promise<UserId[]> {
+    const rows = await this.db.all<{ user_id: UserId }>(
+      `SELECT guest_stays.user_id FROM guest_stays JOIN users ON users.id = guest_stays.user_id
+       WHERE guest_stays.until_at <= ? AND users.status = ${ACTIVE} ORDER BY guest_stays.until_at LIMIT ?`,
+      now,
+      most,
+    );
+    return rows.map(({ user_id }) => user_id);
+  }
+
+  /**
+   * Lapses the stay of guest `userId`, whose time has passed, in one transaction: queues closing their
+   * sockets with `code` in every room they're in, due at `dueAt`, ends their sessions, and forgets their
+   * recent searches and push subscriptions, as removing them forgets them, and marks them deactivated,
+   * whose row it keeps, as it keeps a removed person's. Their membership and stay stay, so an
+   * administrator can still tell who they were, and nothing here answers for them again, since they're
+   * no longer active to find. Answers whether it queued anything.
+   */
+  async lapseGuestStay(userId: UserId, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
+    const [queued] = await this.db.batch([
+      ...lapsedStayStatements(userId, code, dueAt, now),
+      // A stay of a person who was removed, banned or suspended already changes nothing.
+      statement(`UPDATE users SET status = ${DEACTIVATED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, userId),
+    ]);
+    return queued!.length > 0;
+  }
+
+  /**
+   * Ends the stay of guest `userId` in room `roomId` now, lapsing it as `lapseGuestStay` lapses one
+   * whose time has passed, and keeping the stay with `endedAt` in place of its time, that pruning may
+   * one day take the row. Answers whether it queued anything.
+   */
+  async endGuestStay(userId: UserId, roomId: RoomId, endedAt: number, code: CloseCode, dueAt: number, now: string): Promise<boolean> {
+    const [queued] = await this.db.batch([
+      ...lapsedStayStatements(userId, code, dueAt, now),
+      statement(`UPDATE guest_stays SET until_at = ? WHERE user_id = ? AND room_id = ?`, endedAt, userId, roomId),
+      // A stay of a person who was removed, banned or suspended already changes nothing.
+      statement(`UPDATE users SET status = ${DEACTIVATED}, updated_at = ? WHERE id = ? AND status = ${ACTIVE}`, now, userId),
+    ]);
+    return queued!.length > 0;
+  }
+
+  /** The active people in room `roomId`, as the people directory lists them, for the directory of a guest of one room. */
+  async roomPeople(roomId: RoomId, viewerId: UserId): Promise<DirectoryEntry[]> {
+    const rows = await this.db.all<DirectoryRow>(
+      `SELECT ${DIRECTORY_COLUMNS} FROM memberships JOIN users ON users.id = memberships.user_id
+       WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE}
+         AND EXISTS (SELECT 1 FROM memberships WHERE room_id = ?1 AND user_id = ?2)
+       ORDER BY lower(users.name), users.id`,
+      roomId,
+      viewerId,
+    );
+    return rows.map(directoryEntry);
   }
 
   /** The session a token's digest names, if its person is still active. */
@@ -5698,7 +5921,7 @@ export class WorkspaceStore {
     now: string,
   ): Promise<StoredSession | null> {
     const [, [row]] = (await this.db.batch([
-      statement(INSERT_TRANSFERRED_SESSION, sessionId, tokenDigest, client.ip, client.userAgent, now, userId, guests ? 1 : 0, shownBy, shownAt),
+      statement(INSERT_TRANSFERRED_SESSION, sessionId, tokenDigest, client.ip, client.userAgent, now, userId, guests ? 1 : 0, shownBy, Date.parse(now), shownAt),
       statement(SESSION, tokenDigest),
     ])) as [unknown[], SessionRow[]];
     return row ? storedSession(row) : null;
@@ -5929,7 +6152,7 @@ export class WorkspaceStore {
   async restorePerson(userId: UserId, issuer: string, subject: string, readAt: number, now: string): Promise<void> {
     await this.db.batch([
       statement(`UPDATE users SET status = ${ACTIVE}, updated_at = ? WHERE id = ? AND status = ${SUSPENDED}`, now, userId),
-      statement(GRANT_OPEN_ROOMS_TO_USER, userId, now, now),
+      statement(GRANT_OPEN_ROOMS_TO_USER, userId, now, now, userId),
       statement(STAMP_MEMBERSHIPS, issuer, JSON.stringify([subject]), readAt, 0),
     ]);
   }
@@ -6180,14 +6403,15 @@ export class WorkspaceStore {
       readers: number | null;
       picture: number | null;
       membership: number | null;
-      catchUp: number | null;
+      catchUp: number | null; stay: number | null;
       refresh: number | null;
     }>(
       `SELECT (SELECT min(due_at) FROM pending_revocations) AS revocation, (${NEXT_PURGE_DUE}) AS purge, (SELECT min(due_at) FROM pending_reindexes) AS reindex,
         (SELECT min(due_at) FROM pending_join_lines) AS joinLine, (SELECT min(due_at) FROM pending_readers) AS readers, (SELECT min(due_at) FROM pending_picture_deletions) AS picture, (SELECT min(due_at) FROM membership_checks) AS membership,
-        (SELECT min(due_at) FROM membership_catch_ups) AS catchUp, (SELECT min(refresh_due_at) FROM identities) AS refresh`,
+        (SELECT min(due_at) FROM membership_catch_ups) AS catchUp,
+        (SELECT min(guest_stays.until_at) FROM guest_stays JOIN users ON users.id = guest_stays.user_id AND users.status = ${ACTIVE}) AS stay, (SELECT min(refresh_due_at) FROM identities) AS refresh`,
     );
-    const due = [row?.revocation, row?.purge, row?.reindex, row?.joinLine, row?.readers, row?.picture, row?.membership, row?.catchUp, row?.refresh].filter((time) => typeof time === "number");
+    const due = [row?.revocation, row?.purge, row?.reindex, row?.joinLine, row?.readers, row?.picture, row?.membership, row?.catchUp, row?.stay, row?.refresh].filter((time) => typeof time === "number");
     return due.length > 0 ? Math.min(...due) : null;
   }
 
@@ -6600,13 +6824,13 @@ export class WorkspaceStore {
    * answers the notifications of each new message for the apps of those of `apps` it reaches as it
    * would push them, apps that show notifications themselves.
    */
-  async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[], pushing = false, guests = false, activeIds: UserId[] = [], apps: UserId[] = []): Promise<AppliedEvents> {
+  async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[], pushing = false, guests = false, now = Date.now(), activeIds: UserId[] = [], apps: UserId[] = []): Promise<AppliedEvents> {
     const viewers = JSON.stringify(viewerIds);
     const last = events.at(-1)!.seq;
     const message = events.findLast(isRoomMessage);
     // When the latest message came, which a clock behind can make earlier than one logged before it.
     const messageAt = message && events.reduce((latest, event) => (isRoomMessage(event) && event.at > latest ? event.at : latest), message.at);
-    const now = new Date().toISOString();
+    const checkedAt = new Date(now).toISOString();
     const notifying = apps.length > 0 ? JSON.stringify(apps) : null;
     const statements: Statement[] = [];
     const applied = events.map((event) => {
@@ -6628,9 +6852,9 @@ export class WorkspaceStore {
       const counting = mentionCountsOf(roomId, event, seeing, activeIds);
       const mentioned = counting && statements.push(counting) - 1;
       const mentions = event.message ? JSON.stringify(event.message.mentionIds) : null;
-      const pushes = pushing && event.message ? statements.push(messagePushesOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now)) - 1 : null;
+      const pushes = pushing && event.message ? statements.push(messagePushesOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, checkedAt)) - 1 : null;
       const notified =
-        notifying !== null && event.message ? statements.push(messageNotificationsOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, now, notifying)) - 1 : null;
+        notifying !== null && event.message ? statements.push(messageNotificationsOf(roomId, { ...event, message: event.message }, seeing, guests, activeIds, checkedAt, notifying)) - 1 : null;
       // A bot's reply is never delivered to webhooks, as Campfire posts one without delivering it, nor is
       // @ember's answer, which is a reply too.
       const bots = kind === "message" && mentions !== null ? statements.push(statement(MESSAGE_BOTS, roomId, userId, mentions, seq)) - 1 : null;
@@ -6799,9 +7023,9 @@ export class WorkspaceStore {
     return cleared.length > 0;
   }
 
-  /** Whether push subscription `id` is still saved, for someone active whose notifications aren't paused (`PUSHABLE`). */
-  async pushable(id: number): Promise<boolean> {
-    return (await this.db.all(PUSHABLE, id, new Date().toISOString())).length > 0;
+  /** Whether push subscription `id` may still have a push: still saved, for someone active and, should they be a guest, no stay that's ended whose notifications aren't paused (`PUSHABLE`). */
+  async pushable(id: number, now: number): Promise<boolean> {
+    return (await this.db.all(PUSHABLE, id, new Date(now).toISOString(), now)).length > 0;
   }
 
   /** Forgets the push subscriptions with `ids`, which the push service has said are gone or can never be pushed to. */
@@ -6876,9 +7100,14 @@ export class WorkspaceStore {
     return this.db.all<User>(PEOPLE_WITH_IDS, JSON.stringify(ids));
   }
 
+  /** The people a writer can name. Bot card bodies have no guest writer. */
+  async mentionedPeople(ids: UserId[], writerId: UserId | null): Promise<User[]> {
+    return this.db.all<User>(MENTIONED_PEOPLE, JSON.stringify(ids), writerId, Date.now());
+  }
+
   /** The rooms but DMs with `ids` that exist, each named if it's open, and with a null name if it's private. */
-  async mentionedRooms(ids: RoomId[]): Promise<{ id: RoomId; name: string | null }[]> {
-    return this.db.all<{ id: RoomId; name: string | null }>(MENTIONED_ROOMS, JSON.stringify(ids));
+  async mentionedRooms(ids: RoomId[], writerId: UserId | null): Promise<{ id: RoomId; name: string | null }[]> {
+    return this.db.all<{ id: RoomId; name: string | null }>(MENTIONED_ROOMS, JSON.stringify(ids), writerId, Date.now());
   }
 
   /** The people with `ids` who exist, active or not, whom `askerId` can start a DM with (`DIRECT_PEOPLE`). */
@@ -7154,7 +7383,7 @@ export class WorkspaceStore {
       ...(access === "everyone" ? [] : [statement(KEEP_AGENT_FOR, access, id)]),
       ...keeping(avatar),
       statement(INSERT_AGENT, id, ...agentColumns(setup), rooms === null ? 1 : 0, createdBy, now),
-      rooms === null ? statement(GRANT_OPEN_ROOMS_TO_USER, id, now, now) : statement(GRANT_PICKED_ROOMS, id, JSON.stringify(rooms), now),
+      rooms === null ? statement(GRANT_OPEN_ROOMS_TO_USER, id, now, now, id) : statement(GRANT_PICKED_ROOMS, id, JSON.stringify(rooms), now),
     ]);
   }
 
@@ -7450,7 +7679,7 @@ export class WorkspaceStore {
     await this.db.batch([
       statement(SET_ASSISTANT, assistantSetting(assistant), now),
       statement(ACTIVATE_ASSISTANT, ASSISTANT_ID, ASSISTANT_NAME, now),
-      statement(GRANT_OPEN_ROOMS_TO_USER, ASSISTANT_ID, now, now),
+      statement(GRANT_OPEN_ROOMS_TO_USER, ASSISTANT_ID, now, now, ASSISTANT_ID),
       // The agents come back as they were when it was turned off, and while it's on, these change nothing.
       statement(ACTIVATE_AGENTS, now),
       statement(RESTORE_AGENTS_ROOMS, now),
@@ -7676,23 +7905,28 @@ export class WorkspaceStore {
    * that can be in its conversation, read together.
    */
   async roomSettings(roomId: RoomId, userId: UserId): Promise<RoomSettings | null> {
-    const [[row], people, sections, rooms, listeners, [picked], [assistant]] = (await this.db.batch([
+    const stay = await this.guestStayOf(userId);
+    const [[row], people, stays, sections, rooms, listeners, [picked], [assistant]] = (await this.db.batch([
       statement(ROOM_TO_CHANGE, roomId, userId),
-      statement(ACTIVE_PEOPLE_IN_ROOM, roomId),
+      statement(stay ? STAY_PEOPLE_IN_ROOM : ACTIVE_PEOPLE_IN_ROOM, roomId),
+      statement(`SELECT user_id, until_at FROM guest_stays WHERE room_id = ?`, roomId),
       statement(SECTIONS),
       statement(ROOM_SECTIONS_FOR_USER, userId),
       statement(ROOM_LISTENERS, roomId),
       statement(PICKED_LISTENER, roomId),
       statement(ASSISTANT_ON),
-    ])) as [RoomToChangeRow[], Array<User & { member: number }>, Section[], RoomSectionRow[], User[], User[], [{ found: number }]];
+    ])) as [RoomToChangeRow[], Array<User & { member: number }>, Array<{ user_id: UserId; until_at: number }>, Section[], RoomSectionRow[], User[], User[], [{ found: number }]];
     if (!row) return null;
+    const untilOf = new Map(stays.map((stay) => [stay.user_id, stay.until_at]));
     const { canChangeListener, listenerPicked: _, ...settings } = roomToChange(row);
-    // The agent picked that can't be in the conversation now, which the room leaves out.
     const unavailable = picked && settings.room.listener === undefined ? { id: picked.id, name: picked.name } : null;
     return {
       ...settings,
       ...(canChangeListener && assistant.found === 1 && { listeners, ...(unavailable && { unavailableListener: unavailable }) }),
-      people: people.map((person) => ({ ...person, member: person.member === 1 })),
+      people: people.map((person) => {
+        const until = untilOf.get(person.id);
+        return { ...person, member: person.member === 1, ...(until !== undefined && { guestUntil: new Date(until).toISOString() }) };
+      }),
       sections: settings.canAdminister ? sectionOptionsOf(sections, rooms) : [],
     };
   }
