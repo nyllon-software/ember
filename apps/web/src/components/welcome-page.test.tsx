@@ -35,6 +35,7 @@ const profile: Profile = {
   emailAddress: "katherine@example.com",
   bio: null,
   website: null,
+  mood: null,
   avatarUrl: INITIALS,
   avatar: false,
   password: false,

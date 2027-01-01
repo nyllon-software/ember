@@ -63,9 +63,10 @@ export async function directoryOf<Entry extends DirectoryEntry>(
   secret: string,
 ): Promise<
   Array<
-    Omit<Entry, "updatedAt" | "avatarInvertDark" | "agent" | "keptFor" | "username" | "website" | "pausedUntil"> & {
+    Omit<Entry, "updatedAt" | "avatarInvertDark" | "agent" | "keptFor" | "username" | "website" | "mood" | "pausedUntil"> & {
       username?: string;
       website?: string;
+      mood?: NonNullable<DirectoryEntry["mood"]>;
       avatarUrl: string;
       avatarInvertDark?: true;
       agent?: true;
@@ -79,13 +80,14 @@ export async function directoryOf<Entry extends DirectoryEntry>(
   const tokenOf = await avatarTokens(secret);
   const now = Date.now();
   return Promise.all(
-    entries.map(async ({ updatedAt, avatarInvertDark, agent, keptFor, username, website, pausedUntil, ...user }) => {
+    entries.map(async ({ updatedAt, avatarInvertDark, agent, keptFor, username, website, mood, pausedUntil, ...user }) => {
       let token = tokens.get(user.id);
       if (token === undefined) tokens.set(user.id, (token = await tokenOf(user.id)));
       return {
         ...user,
         ...(username !== null && { username }),
         ...(website !== null && { website }),
+        ...(mood && user.status === "active" && { mood }),
         avatarUrl: avatarPath(user.id, token, updatedAt),
         ...(avatarInvertDark && { avatarInvertDark: true as const }),
         ...(agent && { agent }),

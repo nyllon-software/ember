@@ -12,10 +12,12 @@ import {
   MIN_PASSWORD_LENGTH,
   PASSWORD_RESET_PATH,
   withEmailAddress,
+  sameMood,
   type AccountDeletion,
   type DirectoryUser,
   type Me,
   type MemberfulStatus,
+  type PersonMood,
   type Profile,
   type ProfileAnswer,
   type ProfileChanges,
@@ -58,6 +60,7 @@ import { YourTheme } from "./theme-picker";
 import { avatarUrlOf, avatarVersionOf } from "./user-avatar";
 import { YourApps } from "./your-apps";
 import { YourOutsideAi } from "./your-outside-ai";
+import { MoodEditor } from "./mood-editor";
 
 interface Props {
   me: Me;
@@ -200,6 +203,16 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSou
   /** The connected apps you can sign in to yourself, each with your sign-in to it, if you've made one. */
   const [apps, setApps] = useState<Profile["apps"]>([]);
   const [outsideAi, setOutsideAi] = useState<Profile["outsideAi"]>(null);
+  /** The mood you wear beside your name, or null while you wear none. */
+  const [mood, setMood] = useState<Profile["mood"]>(null);
+  /**
+   * The mood a save of the mood section has sent, and nothing once its save has answered or an answer
+   * has said it: an answer that read the profile before the save says the mood it read, and would take
+   * the save off again, so while the save is out, answers saying another mood are held off, until one
+   * says the mood that was sent, which has the save echoed back in it, and answers after it that
+   * differ are changes made since the save, as another tab's newer save, and show.
+   */
+  const savedMood = useRef<PersonMood | null | undefined>(undefined);
   const [saving, setSaving] = useState(false);
   const passwordInput = useRef<HTMLInputElement>(null);
   const currentPasswordInput = useRef<HTMLInputElement>(null);
@@ -266,6 +279,14 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSou
     const { sso } = profile;
     setSso(disconnectedSso.current && sso?.connected ? (sso.ssoOnly ? { ...sso, connected: null } : null) : sso);
     setMembershipNeeded(profile.membershipNeeded);
+    // While a mood this page has sent is out for its save's answer, an answer saying another mood may
+    // be one that read the profile before the save, and is held off; one saying the mood that was sent
+    // has the save echoed back in it, so answers after it that differ are changes made since, as
+    // another tab's newer save, and show.
+    if (savedMood.current === undefined || sameMood(profile.mood, savedMood.current)) {
+      savedMood.current = undefined;
+      setMood(profile.mood);
+    }
     setTransferId(transferId);
   }
 
@@ -281,6 +302,25 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSou
     changedMemberful.current = { memberful: answer.profile.memberful };
     showAnswer(answer);
     flash("notice", MEMBERFUL_DISCONNECTED_NOTICE);
+  }
+
+  /** Shows your mood as a save of it or its clearing answered it, with the notice. */
+  function answered(answer: ProfileAnswer) {
+    // The save's own answer says the profile as the save left it, so the wait it armed is over.
+    savedMood.current = undefined;
+    showAnswer(answer);
+    flash("notice", "✓");
+  }
+
+  /** Arms the wait with the mood `worn` a save of the mood section has sent, or none, that answers before its own are held against. */
+  function savingMood(worn: PersonMood | null) {
+    savedMood.current = worn;
+  }
+
+  /** Says why saving the mood failed, letting answers through again, since nothing was saved for them to take off. */
+  function failedMood(error: unknown) {
+    savedMood.current = undefined;
+    onFailed(error);
   }
 
   /** Shows your profile as disconnecting your account at the single sign-on provider answered it, with the notice. */
@@ -502,6 +542,7 @@ export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHangSou
           </Field>
           <SubmitButton disabled={!fields || saving}>Save changes</SubmitButton>
         </form>
+        {fields !== null && <MoodEditor mood={mood} onSaving={savingMood} onSaved={answered} onFailed={failedMood} />}
         {memberful && (
           <MemberfulConnection
             connected={memberful.connected}

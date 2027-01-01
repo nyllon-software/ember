@@ -35,6 +35,7 @@ import {
   type MembersChange,
   type NavigationIconChanges,
   type NavigationIcons,
+  type PersonMood,
   type PersonRole,
   type Profile,
   type PushSubscriptionKeys,
@@ -367,6 +368,8 @@ export interface DirectoryEntry extends User {
   bio: string | null;
   /** Their website's address, as `websiteOf` keeps one, or null while they have none. */
   website: string | null;
+  /** What they wear beside their name, or null while they wear none. */
+  mood: PersonMood | null;
   role: Role;
   status: UserStatus;
   updatedAt: string;
@@ -726,8 +729,8 @@ export interface AvatarChange {
   dueAt: number;
 }
 
-/** What `WorkspaceStore.changeProfile` saves: someone's profile, and the digest of a new password, or null to keep theirs. */
-export interface ProfileChange extends Pick<Profile, "name" | "username" | "emailAddress" | "bio" | "website"> {
+/** What `WorkspaceStore.changeProfile` saves: someone's profile, their mood, and the digest of a new password or null to keep theirs. */
+export interface ProfileChange extends Pick<Profile, "name" | "username" | "emailAddress" | "bio" | "mood" | "website"> {
   passwordDigest: string | null;
 }
 
@@ -1538,6 +1541,8 @@ interface DirectoryRow {
   username: string | null;
   bio: string | null;
   website: string | null;
+  /** The JSON `moodIn` reads, or null while they wear none. */
+  mood: string | null;
   role: number;
   status: number;
   updated_at: string;
@@ -1586,6 +1591,22 @@ const roomsChange = (agentId: UserId, rooms: RoomId[] | null, now: string): Stat
         statement(GRANT_PICKED_ROOMS, agentId, JSON.stringify(rooms), now),
       ];
 
+/** The mood the JSON `kept` names, as the users table keeps it, or null for none or what can't be one, as nothing Ember writes isn't. */
+function moodIn(kept: string | null): PersonMood | null {
+  if (kept === null) return null;
+  let mood: unknown;
+  try {
+    mood = JSON.parse(kept);
+  } catch {
+    return null;
+  }
+  return typeof mood === "object" && mood !== null && isMood(mood) ? mood : null;
+}
+
+const isMood = (mood: object): mood is PersonMood =>
+  typeof (mood as PersonMood).emoji === "string" &&
+  typeof (mood as PersonMood).text === "string" &&
+  ((mood as PersonMood).clearAt === null || typeof (mood as PersonMood).clearAt === "string");
 /**
  * What puts chat bot `botId` in every open room, with null, or in just the open rooms `rooms` names,
  * taking it out of the others, and records which, as `roomsChange` does an agent.
@@ -1620,6 +1641,7 @@ const directoryEntry = (row: DirectoryRow): DirectoryEntry => ({
   username: row.username,
   bio: row.bio,
   website: row.website,
+  mood: moodIn(row.mood),
   role: ROLES[row.role] ?? "member",
   status: STATUSES[row.status] ?? "active",
   updatedAt: row.updated_at,
@@ -3970,7 +3992,7 @@ export const ACTIVE_PEOPLE = `SELECT id, name FROM users WHERE status = ${ACTIVE
  * are, deleted agents too, whose answers stay, and whom an agent not everyone can ask is kept for
  * (migrations/0063_agent_access.sql).
  */
-const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.website, users.role, users.status, users.updated_at,
+const DIRECTORY_COLUMNS = `users.id, users.name, users.username, users.bio, users.mood, users.website, users.role, users.status, users.updated_at,
   (users.avatar_variant IS NOT NULL AND users.avatar_invert_dark = 1) AS avatar_invert_dark,
   (users.role = ${BOT} AND users.bot_token IS NULL) AS agent, users.agent_access, users.notifications_paused_until`;
 
@@ -4254,7 +4276,7 @@ const DEACTIVATE = `UPDATE users SET status = ${DEACTIVATED}, email_address = re
  * address, password, username, bio, website, avatar or picks of theirs, and no longer an administrator. Their
  * username is free for anyone then, as their email address is.
  */
-const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, role = ${MEMBER}, email_address = NULL, email_verified_at = NULL, password_digest = NULL, username = NULL, bio = NULL, website = NULL,
+const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, role = ${MEMBER}, email_address = NULL, email_verified_at = NULL, password_digest = NULL, username = NULL, bio = NULL, mood = NULL, website = NULL,
   avatar_key = NULL, avatar_variant = NULL, avatar_invert_dark = 0, assistant_thinking = NULL, assistant_answer_length = NULL, assistant_model = NULL,
   huddle_music = 1, huddle_chimes = 1, huddle_ring = 1, notifications_paused_until = NULL, invitation_dismissed_at = NULL, theme = NULL, deleted_at = ?2, updated_at = ?2 WHERE id = ?3`;
 
@@ -4264,7 +4286,7 @@ const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, rol
  * calling them ?1 as `DELETE_ACCOUNT` does. Who reported it, why, when, and how it was handled stay.
  */
 export const CLEAR_REPORTS_OF = `UPDATE reports SET subject = CASE WHEN message_id IS NULL
-    THEN json_set(json_remove(subject, '$.person.website'), '$.person.name', ?1, '$.person.bio', NULL, '$.person.accountDeleted', json('true'))
+    THEN json_set(json_remove(subject, '$.person.website', '$.person.mood'), '$.person.name', ?1, '$.person.bio', NULL, '$.person.accountDeleted', json('true'))
     ELSE json_set(json_remove(subject, '$.message.attachment', '$.message.cards'), '$.message.creator.name', ?1, '$.message.body', '',
       '$.message.plainText', '', '$.message.mentions', json('[]'), '$.message.accountDeleted', json('true'))
   END
@@ -4344,7 +4366,7 @@ const KEEP_PICTURE = `DELETE FROM pending_picture_deletions WHERE object_key = ?
  * Saves someone's profile and records when, keeping their password unless given a new one's digest, and
  * forgetting that they proved their email address once it's another.
  */
-const CHANGE_PROFILE = `UPDATE users SET name = ?1, username = ?2, email_address = ?3, bio = ?4, website = ?5, password_digest = coalesce(?6, password_digest),
+const CHANGE_PROFILE = `UPDATE users SET name = ?1, username = ?2, email_address = ?3, bio = ?4, website = ?5, mood = ?9, password_digest = coalesce(?6, password_digest),
     updated_at = ?7, email_verified_at = CASE WHEN email_address IS ?3 THEN email_verified_at END
   WHERE id = ?8`;
 
@@ -7491,8 +7513,8 @@ export class WorkspaceStore {
    * they had one and keep an email address to sign in with (`UNLINK_ON_NEW_PASSWORD`). Answers whether it
    * queued any.
    */
-  async changeProfile(userId: UserId, { name, username, emailAddress, bio, website, passwordDigest }: ProfileChange, now: string, ended: EndedByPassword | null): Promise<boolean> {
-    const change = statement(CHANGE_PROFILE, name, username, emailAddress, bio, website, passwordDigest, now, userId);
+  async changeProfile(userId: UserId, { name, username, emailAddress, bio, website, mood, passwordDigest }: ProfileChange, now: string, ended: EndedByPassword | null): Promise<boolean> {
+    const change = statement(CHANGE_PROFILE, name, username, emailAddress, bio, website, passwordDigest, now, userId, mood && JSON.stringify(mood));
     if (!ended) {
       await this.db.batch([change]);
       return false;

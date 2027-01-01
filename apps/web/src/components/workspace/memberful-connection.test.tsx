@@ -34,6 +34,7 @@ const DISCONNECTED: ProfileAnswer = {
     emailAddress: "grace@example.com",
     bio: null,
     website: null,
+    mood: null,
     avatarUrl: "/users/t0k3n/avatar?v=1",
     avatar: false,
     password: true,

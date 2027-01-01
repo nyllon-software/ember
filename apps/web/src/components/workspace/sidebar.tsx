@@ -2,11 +2,12 @@ import { useContext, useId, useMemo, type MouseEvent, type ReactNode } from "rea
 import type { Favorites, LiveHang, Me, RoomId, Section, SidebarRoom, SidebarSection, UserId } from "@ember/protocol";
 import { ChatPlusIn, Headset, MessageText, NavArrowDown, NavArrowRight, StarSolid } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
-import { PageLink } from "@/components/page-link";
-import { useAccount } from "@/hooks/use-account";
+import { AccountContext, useAccount } from "@/hooks/use-account";
 import { PeopleContext, useNameOf, usePausedUntil, usePresenceOf, type Presence } from "@/hooks/use-directory";
+import { useMounted } from "@/hooks/use-mounted";
 import { useFoldedSections } from "@/hooks/use-folded-sections";
-import { HANGS_PATH, NEW_DIRECT_PATH, roomPath, THREADS_PATH } from "@/hooks/use-route";
+import { HANGS_PATH, leave, NEW_DIRECT_PATH, roomPath, THREADS_PATH } from "@/hooks/use-route";
+import { PageLink } from "@/components/page-link";
 import { useStarOrder } from "@/hooks/use-star-order";
 import { membersShown } from "@/lib/directs";
 import { hangsGoingOn } from "@/lib/hang-list";
@@ -19,6 +20,7 @@ import { NavigationIcon } from "./navigation-icon";
 import { opensNewDirect } from "./new-direct-dialog";
 import { PausedMark } from "./paused-mark";
 import { OpenSearchContext } from "./search-box";
+import { Mood } from "./mood";
 import { UserAvatar } from "./user-avatar";
 
 /** A row of the list, a room's or a DM's: 28px tall, with 15px words, one under another, as Slack's are, and 44px for fingers. */
@@ -492,9 +494,10 @@ interface DirectRowProps {
 function DirectRow({ room, meId, current, unreadId, mutedId, hang, onClick }: DirectRowProps) {
   const nameOf = useNameOf();
   const isWithAgent = useIsWithAgent();
+  const people = useContext(PeopleContext);
+  const members = membersShown(room, meId);
   const presenceOf = usePresenceOf();
   const wordsId = useId();
-  const members = membersShown(room, meId);
   // An AI agent has no presence, though @ember's isn't listed as a bot until the directory has loaded.
   const alone = members.length === 1 && !isWithAgent(room) ? members[0]! : undefined;
   const presence = alone ? presenceOf(alone) : null;
@@ -541,6 +544,12 @@ function DirectRow({ room, meId, current, unreadId, mutedId, hang, onClick }: Di
         <span className="min-w-0 flex-1 truncate">
           <span className="sr-only">Direct message with</span> {members.map((member) => `${nameOf(member)}${member.id === meId ? " (you)" : ""}`).join(", ")}
           {isWithAgent(room) && <AgentBadge className="ms-0.5" />}
+          {alone && (
+            <>
+              {" "}
+              <Mood mood={people.get(alone.id)?.mood} className="ms-1" />
+            </>
+          )}
         </span>
         {hang && <HangMark hang={hang} meId={meId} wordsId={inHangId} />}
         {count !== undefined ? <UnreadCount count={count} /> : unreadId && <span aria-hidden="true" className="size-[7px] shrink-0 rounded-full bg-foreground" />}

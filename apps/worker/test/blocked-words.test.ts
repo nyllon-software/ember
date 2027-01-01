@@ -297,13 +297,23 @@ describe("names of rooms and files", () => {
 });
 
 describe("people", () => {
-  it("refuses a new name, username, bio or website with a blocked word, but keeps one from before it was blocked", async () => {
+  it("refuses a blocked phrase spanning the mood emoji and text", async () => {
+    const { ada } = await setUp();
+    const grace = await signIn("Grace");
+    await block(ada, "📣 limited offer");
+    const saved = await saveProfile(grace, { mood: { emoji: "📣", text: "limited offer", clearAt: null } });
+    expect(saved.status).toBe(422);
+    expect(await saved.json()).toEqual({ error: BLOCKED_WORDS_REFUSED });
+  });
+
+  it("refuses a new name, username, bio, website or mood with a blocked word, but keeps one from before it was blocked", async () => {
     const { ada } = await setUp();
     const grace = await signIn("Grace");
     expect((await saveProfile(grace, { bio: "Fudge maker" })).status).toBe(200);
+    expect((await saveProfile(grace, { mood: { emoji: "😌", text: "Fudge maker", clearAt: null } })).status).toBe(200);
     await block(ada, "fudge");
 
-    for (const changes of [{ name: "Fudge Hopper" }, { username: "fudge" }, { bio: "I make fudge" }, { website: "fudge.example" }]) {
+    for (const changes of [{ name: "Fudge Hopper" }, { username: "fudge" }, { bio: "I make fudge" }, { website: "fudge.example" }, { mood: { emoji: "😌", text: "I make fudge", clearAt: null } }]) {
       const saved = await saveProfile(grace, changes);
       expect(saved.status, JSON.stringify(changes)).toBe(422);
       expect(await saved.json()).toEqual({ error: BLOCKED_WORDS_REFUSED });
@@ -311,6 +321,10 @@ describe("people", () => {
     const renamed = await saveProfile(grace, { name: "Grace Hopper" });
     expect(renamed.status).toBe(200);
     expect(await renamed.json()).toMatchObject({ profile: { name: "Grace Hopper", bio: "Fudge maker" } });
+    // The mood they wore before the word was blocked, and one with clean words, stay and save.
+    const sailing = await saveProfile(grace, { mood: { emoji: "🚀", text: "Sailing the seas", clearAt: null } });
+    expect(sailing.status).toBe(200);
+    expect(((await sailing.json()) as { profile: { mood: unknown } }).profile.mood).toEqual({ emoji: "🚀", text: "Sailing the seas", clearAt: null });
   });
 
   it("reads a website as a browser shows it, finding a blocked word in its domain's own letters or escaped after it", async () => {

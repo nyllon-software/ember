@@ -14,6 +14,7 @@ import { adminsOnlyAsk, asListed, canAsk } from "@/lib/agents";
 import { banPerson, fetchPerson, isSignedOut, unbanPerson } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { AgentBadge, isAgent } from "./agent-badge";
+import { useWornMood } from "./mood";
 import { HEADER_BUTTON } from "./page-header";
 import { isMissing } from "./room-settings-page";
 import { Panel, SettingsPage } from "./settings-page";
@@ -144,6 +145,8 @@ export function PersonPage({ userId, me, onStartDirect, onPersonChanged, reloadP
   };
 
   const mine = userId === me.id;
+  // What they wear beside their name, which a render takes off when its clear time arrives.
+  const worn = useWornMood(person?.mood);
   const blockButton = person && !mine && (person.status === "active" || blocked) && (
     <BlockButton person={person} blocked={blocked} busy={changingBlock} onClick={changeBlock} />
   );
@@ -196,6 +199,11 @@ export function PersonPage({ userId, me, onStartDirect, onPersonChanged, reloadP
                 {/* Campfire's `.gap` with a third of its block space between rows. */}
                 <div className="flex flex-col gap-x-[1ch] gap-y-[calc(1rem/3)]">
                   <h1 className="text-[23px] leading-[1.2] font-bold">{person.name}</h1>
+                  {worn && (
+                    <div className="text-muted-foreground">
+                      {worn.emoji} {worn.text}
+                    </div>
+                  )}
                   {person.username && <div className="text-muted-foreground">@{person.username}</div>}
                   {/* Campfire's link, left out for someone with no address. */}
                   {person.emailAddress !== undefined && (

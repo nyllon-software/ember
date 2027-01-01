@@ -261,6 +261,7 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | **Rooms, private rooms and DMs** | ✅ | ✅ |
 | **Threads** | ✅ with Also send to the room, and a page for the ones you follow | ✅ with Also send to the channel, and a page for the ones you follow |
 | **Mentions, quotes, reactions and edits** | ✅ @channel, @here and @everyone as well, #rooms, and react with any emoji or a few words | ✅ plus custom emoji |
+| **Custom status** | ✅ an emoji and a few words beside your name, until you clear them or they clear themselves | ✅ |
 | **Rich text, code blocks and link previews** | ✅ | ✅ |
 | **Drafts, scheduled messages, / commands, and audio and video clips** | ✅ | ✅ |
 | **Hangs (Slack's huddles), by voice, camera and shared screen** | ✅ for up to 50 people | ✅ (Free: two people, for up to 30 minutes) |
@@ -284,7 +285,7 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | **Canvases and lists** | — | ✅ |
 | **Channels shared with other companies** | — | ✅ Slack Connect |
 | **Reminders** | — | ✅ |
-| **Pinned and saved messages, and custom status** | — | ✅ |
+| **Pinned and saved messages** | — | ✅ |
 | **Guest accounts** | — | ✅ on paid plans |
 | **Exports of every message, DMs included** | — not yet | ✅ on Business+ and up |
 | **Support** | GitHub issues | ✅ 24/7 on Business+ |

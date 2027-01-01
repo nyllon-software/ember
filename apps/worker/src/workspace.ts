@@ -26,6 +26,7 @@ import {
   parseWorkspaceSocketParams,
   PASSWORD_RESET_CODE_MINUTES,
   PASSWORD_RESETS_PER_NETWORK,
+  sameMood,
   sameName,
   SIGN_UPS_PER_ADDRESS,
   SIGN_UPS_PER_HOUR,
@@ -65,6 +66,7 @@ import {
   type NewRoomForm,
   type NewWorkspace,
   type NotifiedCounts,
+  type PersonMood,
   type PersonRole,
   type Profile,
   type ProfileChanges,
@@ -4720,8 +4722,12 @@ export class Workspace extends DurableObject<Env> {
     if (userId === user.id) return "yourself";
     const [person] = (await this.isListedTo(userId, user.id)) ? await this.store.directoryEntries([userId]) : [];
     if (person?.status !== "active") return "not found";
-    const { id, name, bio, website } = person;
-    const subject: ReportSubject = { kind: "person", person: { id, name, bio, ...(website !== null && { website }) } };
+    const { id, name, bio, website, mood } = person;
+    const visible = mood && (mood.clearAt === null || Date.parse(mood.clearAt) > Date.now());
+    const subject: ReportSubject = {
+      kind: "person",
+      person: { id, name, bio, ...(website !== null && { website }), ...(visible && { mood: { emoji: mood.emoji, text: mood.text } }) },
+    };
     const kept = await this.keepReport(user, { ...report, id: sortableId(), reporterId: user.id, subjectId: person.id, subject, createdAt: new Date().toISOString() }, person.name);
     return kept ? "reported" : "not found";
   }
@@ -5119,10 +5125,10 @@ export class Workspace extends DurableObject<Env> {
    * their sessions end, and their sockets close for good: here at once, and in every room they're in
    * through the outbox. Everyone's workspace sockets hear of it.
    */
-  private async deactivate({ id, name, username, bio, website, role, avatarInvertDark, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
+  private async deactivate({ id, name, username, bio, mood, website, role, avatarInvertDark, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
     const now = Date.now();
     const removedAt = new Date(now).toISOString();
-    const removed = await this.directoryUser({ id, name, username, bio, website, role, status: "deactivated", updatedAt: removedAt, avatarInvertDark, agent, keptFor, pausedUntil: null });
+    const removed = await this.directoryUser({ id, name, username, bio, mood, website, role, status: "deactivated", updatedAt: removedAt, avatarInvertDark, agent, keptFor, pausedUntil: null });
     // As when resetting a password, until the database says it queued nothing.
     let queued = true;
     try {
@@ -5210,7 +5216,7 @@ export class Workspace extends DurableObject<Env> {
           name: DELETED_PERSON_NAME,
           username: null,
           bio: null,
-          website: null,
+          mood: null, website: null,
           role: "member",
           status: "deactivated",
           updatedAt: deletedAt,
@@ -6360,8 +6366,8 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
-  private async directoryUser({ id, name, username, bio, website, role, status, updatedAt, avatarInvertDark, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
-    return (await directoryOf([{ id, name, username, bio, website, role, status, updatedAt, avatarInvertDark, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
+  private async directoryUser({ id, name, username, bio, mood, website, role, status, updatedAt, avatarInvertDark, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, mood, website, role, status, updatedAt, avatarInvertDark, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
   }
 
   /** The profile of the person `credentials` signs in, or null without a valid session. */
@@ -6374,7 +6380,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** `person`'s profile, as their own profile page shows it to their `session`. */
   private async yourProfile(person: OwnProfileEntry, session: StoredSession): Promise<YourProfile> {
-    const { name, username, emailAddress, bio, website, avatar, password, membershipNeeded } = person;
+    const { name, username, emailAddress, bio, mood, website, avatar, password, membershipNeeded } = person;
     const [{ avatarUrl }, account] = await Promise.all([this.directoryUser(person), this.joinableAccount()]);
     const membersOnly = account?.memberfulSignIn ?? false;
     const sendsEmail = account !== null && this.sendsEmail(account);
@@ -6388,7 +6394,7 @@ export class Workspace extends DurableObject<Env> {
         name,
         username,
         emailAddress,
-        bio,
+        bio, mood,
         website,
         avatarUrl,
         avatar: avatar !== null,
@@ -6452,7 +6458,7 @@ export class Workspace extends DurableObject<Env> {
    */
   async changeProfile(
     credentials: Credentials,
-    changes: Pick<ProfileChanges, "name" | "username" | "emailAddress" | "bio" | "website">,
+    changes: Pick<ProfileChanges, "name" | "username" | "emailAddress" | "bio" | "mood" | "website">,
     passwordDigest: string | null,
     checked: string | null,
     pushEndpoint: string | null,
@@ -6474,14 +6480,17 @@ export class Workspace extends DurableObject<Env> {
         emailAddress: changes.emailAddress === undefined ? person.emailAddress : changes.emailAddress || null,
         bio: changes.bio === undefined ? person.bio : changes.bio || null,
         website: changes.website === undefined ? person.website : changes.website || null,
+        mood: changes.mood === undefined ? person.mood : changes.mood,
       };
-      const listed = (["name", "username", "bio", "website"] as const).some((field) => profile[field] !== person[field]);
+      const listed = (["name", "username", "bio", "website"] as const).some((field) => profile[field] !== person[field]) || !sameMood(profile.mood, person.mood);
       if (!listed && profile.emailAddress === person.emailAddress && passwordDigest === null) return this.yourProfile(person, session);
       if (takesReservedName(person.name, profile.name)) return "name reserved";
       if (await this.takesAgentsName(person.name, profile.name)) return "agent's name";
+      const mood = sameMood(profile.mood, person.mood) ? null : profile.mood;
+      const moodTexts = mood === null ? [] : [mood.emoji, mood.text, `${mood.emoji} ${mood.text}`];
       const newFields = (["name", "username", "bio", "website"] as const).filter((field) => profile[field] !== person[field]);
       const newTexts = newFields.flatMap((field) => (field === "website" && profile.website !== null ? [profile.website, readableWebsiteOf(profile.website)] : [profile[field]]));
-      if (await this.hasBlockedWord(...newTexts)) {
+      if (await this.hasBlockedWord(...newTexts, ...moodTexts)) {
         return "blocked words";
       }
       if (profile.username !== person.username && profile.username !== null && (await this.usernameTaken(profile.username, user.id))) return "username taken";

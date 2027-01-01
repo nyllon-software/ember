@@ -21,6 +21,7 @@ import { MessageActionsMenu, type MessageActionsHandle } from "./message-actions
 import { MessageBody, shownBody } from "./message-body";
 import { MessageBoosts } from "./message-boosts";
 import { FixedMessageEditor, MessageEditor, type MessageEditorHandle } from "./message-editor";
+import { Mood } from "./mood";
 import { UploadCard } from "./upload-card";
 import { AvatarLink, UserAvatar } from "./user-avatar";
 
@@ -235,7 +236,8 @@ function BlockedMessage({ onShow, ...place }: StandInProps & { onShow: () => voi
  * linking to their page and opening their card, as Slack's does, then the agent badge for an AI agent.
  */
 function Author({ user }: { user: User }) {
-  const listed = useContext(PeopleContext).get(user.id) ?? user;
+  const people = useContext(PeopleContext);
+  const listed = people.get(user.id) ?? user;
   const opensCard = usePersonCard(user);
   return (
     <>
@@ -245,6 +247,7 @@ function Author({ user }: { user: User }) {
         </PageLink>
       </strong>
       {isAgent(listed) && <AgentBadge />}
+      <Mood mood={people.get(user.id)?.mood} className="text-xs font-normal" />
     </>
   );
 }
