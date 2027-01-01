@@ -200,6 +200,7 @@ import { avatarTokenOf, showAvatar, storeAvatar } from "./avatars";
 import type { BanProblem } from "./bans";
 import { BodyTooLarge, jsonBodyOf } from "./bodies";
 import { botPage, changeBot, createBot, deleteBot, listBots, resetBotKey, showBot } from "./bots/accounts";
+import { isSlackWebApiPath, slackWebAction, slackWebFailure } from "./bots/slack-web";
 import { botAction, exception, isBotFilePath, isBotPath, withoutBotKeys } from "./bots/api";
 import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, HANG_HEADER, MESSAGE_GONE, ROOM_HEADER, SESSION_HEADER, USER_HEADER } from "./chat-room";
 import { sharedDb } from "./db";
@@ -2103,13 +2104,13 @@ async function route(request: Request, env: Env, pathname: string): Promise<Resp
   if (outside) return write && isOutsideRegistration(pathname) && (await isFromBannedAddress(request, env)) ? tooManyRequests() : outside();
   const file = fileAddressOf(pathname);
   if (file) return write ? notFound(request) : serveFile(request, env, file);
-  const action = apiAction(request, env, pathname) ?? botAction(request, env, pathname);
+  const action = apiAction(request, env, pathname) ?? botAction(request, env, pathname) ?? slackWebAction(request, env, pathname);
   // First: once a route is found, so an unknown address still answers 404, a banned IP address can't
   // change anything, sign in or join.
   if (write && action && (await isFromBannedAddress(request, env))) return tooManyRequests();
   // Then: a browser too old for the app has nothing to sign in to.
   if (isFromUnsupportedBrowser(request)) return unsupportedBrowserPage(request, env);
-  if (write && pathname.startsWith("/api/") && isCrossSite(request)) return problem(422, "Requests from other sites are refused");
+  if (write && pathname.startsWith("/api/") && !isSlackWebApiPath(pathname) && isCrossSite(request)) return problem(422, "Requests from other sites are refused");
   // Nor can another site's page read the API, but for a socket's upgrade, which is checked where it's answered.
   const upgrading = request.headers.get("Upgrade") === "websocket";
   if (!write && !upgrading && pathname.startsWith("/api/") && isReadFromAnotherSite(request)) return problem(422, "Requests from other sites are refused");
@@ -2155,6 +2156,7 @@ function failure(request: Request, pathname: string, error: unknown): Response {
   if (error instanceof BodyTooLarge) return problem(413, error.message);
   const holdsSecrets = pathname === "/api/first_run" || pathname === "/api/first_run/check" || pathname === RECOVERY_PATH;
   console.error(`${request.method} ${withoutBotKeys(pathname)} failed:`, holdsSecrets ? "500 Internal Server Error" : error);
+  if (isSlackWebApiPath(pathname)) return slackWebFailure();
   if (pathname.startsWith("/api/")) return problem(500, "Something went wrong");
   if (isBotPath(pathname)) return exception(500);
   return failed(request);
