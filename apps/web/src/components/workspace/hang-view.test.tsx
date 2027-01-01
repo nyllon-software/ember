@@ -1366,7 +1366,7 @@ describe("The thread of a hang", () => {
     expect(thread()!.parentElement!.previousElementSibling).toBe(opened().querySelector(":scope > header"));
     expect(thread()!.parentElement!.nextElementSibling).toBe(opened().querySelector(":scope > footer"));
 
-    expect(FakeSocket.all.map(({ url }) => url)).toEqual(["ws://localhost:3000/api/rooms/direct-1/socket?visible=1&protocol=5&apart=1"]);
+    expect(FakeSocket.all.map(({ url }) => url)).toEqual(["ws://localhost:3000/api/rooms/direct-1/socket?visible=1&protocol=6&apart=1"]);
     FakeSocket.all[0]!.letIn();
     expect(FakeSocket.all[0]!.sent).toEqual([{ type: "thread.open", parentId: "h1" }]);
   });

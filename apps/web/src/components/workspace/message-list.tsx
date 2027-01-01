@@ -161,6 +161,8 @@ interface Props {
    * that came since gets the New line, unless the messages loaded may not reach back to it.
    */
   newSince?: string | null;
+  /** The room's pinned messages' ids, which names Pin to room or Unpin among each message's actions. */
+  pinnedIds?: ReadonlySet<string>;
   /** Exact id of the first unread message when known (e.g. from `thread.opened`), taking precedence over `newSince`. */
   newMessageId?: string | null;
   /** Who joined the workspace, and when, for a DM started as they did, which opens with their having joined. */
@@ -191,6 +193,7 @@ export function MessageList({
   newSince = null,
   newMessageId = null,
   joined = null,
+  pinnedIds,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -412,6 +415,7 @@ export function MessageList({
                   {dated(item) && <DaySeparator at={message.createdAt} />}
                   {message === newLineAt && <NewSeparator />}
                   <MessageItem
+                    pinnedIds={pinnedIds}
                     message={item.message}
                     me={me}
                     threaded={threaded}

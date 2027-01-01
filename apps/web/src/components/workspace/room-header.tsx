@@ -1,6 +1,6 @@
 import { useContext } from "react";
 import type { Favorites, Involvement, Me, Room, User, UserId } from "@ember/protocol";
-import { ChatBubbleEmpty, MoreHoriz, Search } from "@/components/icons/iconoir";
+import { ChatBubbleEmpty, MoreHoriz, Pin, Search } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { useAccount } from "@/hooks/use-account";
@@ -37,6 +37,10 @@ interface Props {
   onStarred: (favorites: Favorites) => void;
   /** This person's notification level in the room. */
   involvement: Involvement;
+  /** How many messages the room has pinned, which shows while it has any. */
+  pinned: number;
+  /** Opens the room's Pinned panel, which the header's control stands for. */
+  onPinned: () => void;
   /** Called as its bell saves this person's level in the room, with what gives the room the level the server answers. */
   askForRoom: () => (answer: RoomAnswer) => void;
   onSessionChanged: (me: Me | null) => void;
@@ -52,7 +56,7 @@ interface Props {
  * bot nor anyone who can no longer sign in is, and a DM with an AI agent alone the agent badge after its
  * name. A room with an AI agent in its conversation says so after its star.
  */
-export function RoomHeader({ room, name, meId, present, status, offline, favorite, onStarred, involvement, askForRoom, onSessionChanged, onFailed }: Props) {
+export function RoomHeader({ room, name, meId, present, status, offline, favorite, onStarred, involvement, pinned, onPinned, askForRoom, onSessionChanged, onFailed }: Props) {
   const nameOf = useNameOf();
   const isWithAgent = useIsWithAgent();
   const openSearch = useContext(OpenSearchContext);
@@ -102,6 +106,12 @@ export function RoomHeader({ room, name, meId, present, status, offline, favorit
 
       {/* The room's actions, 6px apart, and touching at 900px and below. */}
       <div className="flex shrink-0 items-center gap-1.5 max-md:gap-0">
+        {pinned > 0 && (
+          <button type="button" title="Pinned messages" aria-label={`Pinned messages (${pinned})`} onClick={onPinned} className={cn(HEADER_BUTTON, "[&>svg]:size-5")}>
+            <Pin />
+            <span className="text-xs leading-none font-medium tabular-nums">{pinned}</span>
+          </button>
+        )}
         {hangs && <HangButton roomId={room.id} />}
         {/* A phone under 430px wide has no room for both, and Search is in the drawer's rail too. */}
         <PageLink
