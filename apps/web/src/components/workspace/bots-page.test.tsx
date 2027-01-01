@@ -1,7 +1,8 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Bots, DirectoryUser, RoomIconName, RoomId, SidebarRoom, UserId } from "@ember/protocol";
+import type { Account, DirectoryUser, RoomIconName, RoomId, SidebarRoom, UserId } from "@ember/protocol";
+import type { Bot, Bots, Commands, Shortcuts } from "@ember/protocol/bots";
 import { FlashProvider } from "@/components/flash";
 import { Sheet } from "@/components/ui/sheet";
 import { AccountContext } from "@/hooks/use-account";
@@ -39,14 +40,22 @@ const inSidebar = ({ id, name }: { id: string; name: string }, icon: RoomIconNam
 /** The administrator's sidebar: general, with the default `#`, and random, with a rocket. */
 const SIDEBAR = [inSidebar(BUILD_BOT.rooms[0]!), inSidebar(BUILD_BOT.rooms[1]!, "rocket")];
 
-/** Answers loading the bots as the server does for an administrator, or as `loaded` says. */
-function serve(loaded = () => Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } satisfies Bots)) {
+/** Answers loading the bots, and the workspace's commands and shortcuts, as the server does for an administrator, or as `loaded` says. */
+function serve(loaded?: () => Response, commands: () => Response = () => Response.json(NO_COMMANDS)) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const request = `${init?.method ?? "GET"} ${String(input)}`;
-    if (request === "GET /api/account/bots") return loaded();
+    if (request === "GET /api/account/bots") return (loaded ?? (() => Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } satisfies Bots)))();
+    if (request === "GET /api/account/commands") return commands();
+    if (request === "GET /api/account/shortcuts") return Response.json(NO_SHORTCUTS);
     throw new Error(`Unexpected request for ${request}`);
   });
 }
+
+/** A workspace with no commands registered, and no bot on any room's message events. */
+const NO_COMMANDS = { commands: [], subscriptions: [] } satisfies Commands;
+
+/** A workspace with no shortcuts registered. */
+const NO_SHORTCUTS = { shortcuts: [] } satisfies Shortcuts;
 
 /** Shows the page, with `rooms` in the sidebar, whose people directory `showPeople` changes. */
 function showPage(shown = account, rooms: SidebarRoom[] | null = SIDEBAR) {
@@ -107,7 +116,10 @@ describe("Chat bots page", () => {
       screen.getByText(
         "Chat bots let other apps and services post in your rooms, and reply when people talk to them. " +
           "Each room a bot is in has its own addresses: curl commands for posting a message or a file, and a URL that takes a Slack incoming webhook's payload. " +
-          "Give a bot a webhook URL, and Ember sends it every message that @mentions it or is sent to it in a DM, then posts whatever it answers within 30 seconds.",
+          "Give a bot a webhook URL, and Ember sends it every message that @mentions it or is sent to it in a DM, then posts whatever it answers within 30 seconds. " +
+          "Register a command for a bot, and typing /name in a room it's in sends it what was typed, its answer posted as the bot. " +
+          "Register a shortcut, and picking its name in a message's More actions sends it that message, its answer posted as the bot. " +
+          "Or set a room to send a bot every message written there, mention or no.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Add a chat bot" })).toHaveAttribute("href", "/account/bots/new");
@@ -135,7 +147,7 @@ describe("Chat bots page", () => {
   it("folds each bot away until it's clicked, opening it to its rooms, and each room to its commands, until they're clicked again", async () => {
     showPage();
     const [build, deploy] = await listed(2);
-    expect(screen.queryAllByRole("textbox")).toEqual([]);
+    expect(screen.queryAllByRole("textbox", { name: "Post a message" })).toEqual([]);
 
     const bot = within(build!).getByRole("button", { name: "Build Bot", description: "In 2 rooms: general, random" });
     expect(bot).toHaveAttribute("aria-expanded", "false");
@@ -148,7 +160,7 @@ describe("Chat bots page", () => {
     expect(random).toHaveAccessibleName("random");
     expect([general, random].map((room) => room!.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
     // Until a room's opened, it has no commands.
-    expect(screen.queryAllByRole("textbox")).toEqual([]);
+    expect(within(rooms).queryAllByRole("textbox")).toEqual([]);
 
     await userEvent.click(random!);
     expect(random).toHaveAttribute("aria-expanded", "true");
@@ -161,7 +173,7 @@ describe("Chat bots page", () => {
     expect(bot).toHaveAttribute("aria-expanded", "false");
     expect(within(build!).queryByRole("list")).not.toBeInTheDocument();
     // A bot in no rooms has nothing to open.
-    expect(within(deploy!).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(deploy!).queryByRole("button", { name: "Deploy Bot" })).not.toBeInTheDocument();
   });
 
   it("opens a bot's only room with it", async () => {
@@ -276,6 +288,32 @@ describe("Chat bots page", () => {
     await waitFor(() => expect(onFailed).toHaveBeenCalledWith(expect.objectContaining({ status: 500 })));
     expect(location.pathname).toBe("/account/bots");
   });
+
+  it("keeps the bots listed when the commands couldn't be loaded, saying why, and asks for them again", async () => {
+    const command = { id: "cmd1", name: "deploy", description: "Ship the build", bot: { id: BUILD_BOT.id, name: "Build Bot" } };
+    const mock = serve(undefined, () => Response.json({ error: "Something went wrong" }, { status: 500 }));
+    showPage();
+    const [build] = await listed(2);
+    // The bot and its rooms' addresses are there all the same.
+    expect(within(build!).getByRole("link", { name: "Edit Build Bot" })).toBeInTheDocument();
+    const [general] = await openRooms(build!, "Build Bot");
+    expect(within(general!).getByRole("textbox", { name: "Post a message" })).toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The workspace's commands couldn't be loaded");
+
+    // Asking again has them, which takes the reason away and the commands with it.
+    mock.mockImplementation(async (input, init) => {
+      const request = `${init?.method ?? "GET"} ${String(input)}`;
+      if (request === "GET /api/account/bots") return Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } satisfies Bots);
+      if (request === "GET /api/account/commands") return Response.json({ commands: [command], subscriptions: [] } satisfies Commands);
+      if (request === "GET /api/account/shortcuts") return Response.json(NO_SHORTCUTS);
+      throw new Error(`Unexpected request for ${request}`);
+    });
+    await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    const section = within(build!).getByRole("region", { name: "Commands" });
+    expect(within(section).getByText("/deploy")).toBeInTheDocument();
+  });
 });
 
 describe("Slack-compatible webhooks", () => {
@@ -295,6 +333,240 @@ describe("Slack-compatible webhooks", () => {
     }
     await userEvent.click(within(rooms[1]!).getByRole("button", { name: "Copy Slack-compatible webhook URL" }));
     expect(writeText.mock.calls).toEqual([[`http://localhost:3000/rooms/${BUILD_BOT.rooms[1]!.id}/${BUILD_BOT.key}/slack`]]);
+  });
+});
+
+describe("Slash commands", () => {
+  const DEPLOY_COMMAND = { id: "cmd1", name: "deploy", description: "Ship the build", bot: { id: BUILD_BOT.id, name: "Build Bot" } };
+
+  /** Answers the commands as `served` says, and each change to them with the reading that follows. */
+  function serveCommands(served: () => Response = () => Response.json({ commands: [DEPLOY_COMMAND], subscriptions: [] } satisfies Commands)) {
+    let commands = served();
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = `${init?.method ?? "GET"} ${String(input)}`;
+      if (request === "GET /api/account/bots") return Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } satisfies Bots);
+      if (request === "GET /api/account/commands") return commands;
+      if (request === "GET /api/account/shortcuts") return Response.json(NO_SHORTCUTS);
+      if (request === "POST /api/account/commands") {
+        // The name as the server keeps it: without the leading "/" and lowercased.
+        const { name: given, description } = JSON.parse(String(init?.body)) as { name: string; description?: string };
+        const name = given.replace(/^\//, "").toLowerCase();
+        const registered = { ...DEPLOY_COMMAND, id: "cmd2", name, description: description ?? null };
+        commands = Response.json({ commands: [DEPLOY_COMMAND, registered], subscriptions: [] } satisfies Commands);
+        return Response.json({ command: registered }, { status: 201 });
+      }
+      if (request === "DELETE /api/account/commands/cmd1") {
+        commands = Response.json(NO_COMMANDS satisfies Commands);
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected request for ${request}`);
+    });
+  }
+
+  it("keeps a registered command when the initial read arrives last", async () => {
+    let resolve!: (response: Response) => void;
+    const initial = new Promise<Response>((done) => (resolve = done));
+    const mock = serveCommands();
+    const route = mock.getMockImplementation()!;
+    let first = true;
+    mock.mockImplementation(async (input, init) => {
+      if (first && String(input) === "/api/account/commands" && (init?.method ?? "GET") === "GET") {
+        first = false;
+        return initial;
+      }
+      return route(input, init);
+    });
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Commands" });
+    await userEvent.type(within(section).getByRole("textbox", { name: "A command's name for Build Bot" }), "/restart");
+    await userEvent.click(within(section).getByRole("button", { name: "Register" }));
+    await within(section).findByRole("button", { name: "Forget /restart" });
+    expect(first).toBe(false);
+    await act(async () => resolve(Response.json(NO_COMMANDS)));
+    expect(within(section).getByRole("button", { name: "Forget /restart" })).toBeInTheDocument();
+  });
+
+  it("lists the commands a bot answers, and registers another for it, which the page then lists", async () => {
+    serveCommands();
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Commands" });
+    expect(within(section).getByText("/deploy")).toBeInTheDocument();
+    expect(within(section).getByText("Ship the build")).toBeInTheDocument();
+
+    await userEvent.type(within(section).getByRole("textbox", { name: "A command's name for Build Bot" }), "/restart");
+    await userEvent.type(within(section).getByRole("textbox", { name: "What Build Bot's command is for" }), "Start it over");
+    await userEvent.click(within(section).getByRole("button", { name: "Register" }));
+    await waitFor(() => expect(within(section).getByRole("button", { name: "Forget /restart" })).toBeInTheDocument());
+    // The form is left clear once it's registered.
+    expect(within(section).getByRole("textbox", { name: "A command's name for Build Bot" })).toHaveValue("");
+  });
+
+  it("says why a name the workspace has given another bot already is refused", async () => {
+    serveCommands();
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Commands" });
+    await userEvent.type(within(section).getByRole("textbox", { name: "A command's name for Build Bot" }), "/restart");
+    // The second registration is answered 422, and the first reload below keeps /restart off the page.
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => Response.json({ error: "A command with that name is registered already" }, { status: 422 }));
+    await userEvent.click(within(section).getByRole("button", { name: "Register" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("A command with that name is registered already");
+  });
+
+  it("takes a command away with the button beside it", async () => {
+    serveCommands();
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Commands" });
+    await userEvent.click(within(section).getByRole("button", { name: "Forget /deploy" }));
+    await waitFor(() => expect(within(section).queryByRole("button", { name: "Forget /deploy" })).not.toBeInTheDocument());
+  });
+});
+
+describe("Message shortcuts", () => {
+  const TRANSLATE_SHORTCUT = { id: "srt1", name: "Translate this", description: "Say it in French", bot: { id: BUILD_BOT.id, name: "Build Bot" } };
+
+  /** Answers the shortcuts as `served` says, and each change to them with the reading that follows. */
+  function serveShortcuts(served: () => Response = () => Response.json({ shortcuts: [TRANSLATE_SHORTCUT] } satisfies Shortcuts)) {
+    let shortcuts = served();
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = `${init?.method ?? "GET"} ${String(input)}`;
+      if (request === "GET /api/account/bots") return Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } satisfies Bots);
+      if (request === "GET /api/account/commands") return Response.json(NO_COMMANDS);
+      if (request === "GET /api/account/shortcuts") return shortcuts;
+      if (request === "POST /api/account/shortcuts") {
+        // The name as the server keeps it: as it's typed, its spaces at either end spared.
+        const { name: given, description } = JSON.parse(String(init?.body)) as { name: string; description?: string };
+        const registered = { ...TRANSLATE_SHORTCUT, id: "srt2", name: given.trim(), description: description ?? null };
+        shortcuts = Response.json({ shortcuts: [TRANSLATE_SHORTCUT, registered] } satisfies Shortcuts);
+        return Response.json({ shortcut: registered }, { status: 201 });
+      }
+      if (request === "DELETE /api/account/shortcuts/srt1") {
+        shortcuts = Response.json(NO_SHORTCUTS satisfies Shortcuts);
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected request for ${request}`);
+    });
+  }
+
+  it("lists the shortcuts a bot answers, and registers another for it, which the page then lists", async () => {
+    serveShortcuts();
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Shortcuts" });
+    expect(within(section).getByText("Translate this")).toBeInTheDocument();
+    expect(within(section).getByText("Say it in French")).toBeInTheDocument();
+
+    await userEvent.type(within(section).getByRole("textbox", { name: "A shortcut's name for Build Bot" }), "Ship it");
+    await userEvent.type(within(section).getByRole("textbox", { name: "What Build Bot's shortcut is for" }), "Send it to production");
+    await userEvent.click(within(section).getByRole("button", { name: "Register" }));
+    await waitFor(() => expect(within(section).getByRole("button", { name: "Forget Ship it" })).toBeInTheDocument());
+    // The form is left clear once it's registered.
+    expect(within(section).getByRole("textbox", { name: "A shortcut's name for Build Bot" })).toHaveValue("");
+  });
+
+  it("says why a name the workspace has given another bot already is refused", async () => {
+    serveShortcuts();
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Shortcuts" });
+    await userEvent.type(within(section).getByRole("textbox", { name: "A shortcut's name for Build Bot" }), "Ship it");
+    // The second registration is answered 422, and the first reload below keeps Ship it off the page.
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => Response.json({ error: "A shortcut with that name is registered already" }, { status: 422 }));
+    await userEvent.click(within(section).getByRole("button", { name: "Register" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("A shortcut with that name is registered already");
+  });
+
+  it("takes a shortcut away with the button beside it", async () => {
+    serveShortcuts();
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Shortcuts" });
+    await userEvent.click(within(section).getByRole("button", { name: "Forget Translate this" }));
+    await waitFor(() => expect(within(section).queryByRole("button", { name: "Forget Translate this" })).not.toBeInTheDocument());
+  });
+});
+
+describe("Message events", () => {
+  /** The tick of room `room` in `bot`'s card, once the page has loaded. */
+  async function tickOf(bot: HTMLElement, room: string): Promise<HTMLInputElement> {
+    if (within(bot).queryAllByRole("group").length === 0) await openRooms(bot, "Build Bot");
+    return within(within(bot).getByRole("group", { name: room })).getByRole("checkbox", { name: /every message/ }) as HTMLInputElement;
+  }
+
+  it("disables subscriptions when their state could not be loaded", async () => {
+    serve(undefined, () => Response.json({ error: "Unavailable" }, { status: 500 }));
+    showPage();
+    const [build] = await listed(2);
+    expect(await tickOf(build!, "general")).toBeDisabled();
+  });
+
+  it("ignores an older subscription response arriving after a newer change", async () => {
+    let release!: (response: Response) => void;
+    const stale = new Promise<Response>((resolve) => (release = resolve));
+    const subscriptions = BUILD_BOT.rooms.map(({ id }) => ({ botId: BUILD_BOT.id, roomId: id }));
+    let reads = 0;
+    serve().mockImplementation(async (input, init) => {
+      if (init?.method === "PUT") return new Response(null, { status: 204 });
+      if (String(input).endsWith("/bots")) return Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] });
+      if (String(input).endsWith("/shortcuts")) return Response.json({ shortcuts: [] });
+      if (++reads === 2) return stale;
+      return Response.json(reads === 1 ? NO_COMMANDS : { commands: [], subscriptions });
+    });
+    showPage();
+    const [build] = await listed(2);
+    const general = await tickOf(build!, "general");
+    const random = await tickOf(build!, "random");
+    await userEvent.click(general);
+    await waitFor(() => expect(reads).toBe(2));
+    await userEvent.click(random);
+    await waitFor(() => expect(random).toBeChecked());
+    await act(async () => release(Response.json({ commands: [], subscriptions: subscriptions.slice(0, 1) })));
+    expect(random).toBeChecked();
+    expect(general).toBeChecked();
+  });
+
+  it("ticks a room to send the bot every message there, and unticks it again", async () => {
+    const mock = serve(undefined, () => Response.json(NO_COMMANDS satisfies Commands));
+    let subscriptions: Commands["subscriptions"] = [];
+    mock.mockImplementation(async (input, init) => {
+      const request = `${init?.method ?? "GET"} ${String(input)}`;
+      if (request === "GET /api/account/bots") return Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] } satisfies Bots);
+      if (request === "GET /api/account/commands") return Response.json({ commands: [], subscriptions } satisfies Commands);
+      if (request === `PUT /api/account/bots/${BUILD_BOT.id}/rooms/${BUILD_BOT.rooms[0]!.id}/events`) {
+        subscriptions = [{ botId: BUILD_BOT.id, roomId: BUILD_BOT.rooms[0]!.id }];
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected request for ${request}`);
+    });
+    showPage();
+    const [build] = await listed(2);
+    const tick = await tickOf(build!, "general");
+    expect(tick).not.toBeChecked();
+    await userEvent.click(tick);
+    await waitFor(() => expect(tick).toBeChecked());
+    // The other room's tick is the bot's own, and stays as it was.
+    expect(await tickOf(build!, "random")).not.toBeChecked();
+  });
+
+  it("says why a tick couldn't be saved, and leaves it as it was", async () => {
+    serve(undefined, () => Response.json(NO_COMMANDS satisfies Commands));
+    showPage();
+    const [build] = await listed(2);
+    const tick = await tickOf(build!, "general");
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => Response.json({ error: "The bot has to be in the room first" }, { status: 422 }));
+    await userEvent.click(tick);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The bot has to be in the room first");
+    await waitFor(() => expect(tick).not.toBeChecked());
   });
 });
 

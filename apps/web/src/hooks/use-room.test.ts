@@ -1,9 +1,9 @@
 import {
-  CloseCode,
+  CloseCode, COMMAND_TOO_LONG,
   MAX_CHECKED_MESSAGES,
   MAX_MESSAGE_HTML_LENGTH,
   MAX_MESSAGE_LENGTH,
-  MESSAGE_TOO_LONG,
+  MESSAGE_TOO_LONG, type ClientFrame,
   SCHEDULE_TIME_REFUSED,
   SCHEDULED_GONE,
   type LinkPreview,
@@ -22,7 +22,7 @@ import { OFFLINE_AFTER_MS } from "@/lib/reconnecting-socket";
 import { isPending } from "@/lib/room-state";
 import { CONNECTION_LOST, UPLOAD_FAILED, UploadError, uploadFile } from "@/lib/uploads";
 import { VISIBILITY_CHANGE_DELAY_MS } from "@/lib/visibility";
-import { NOT_CONNECTED, openRoomSocketAhead, useRoom, type ScheduledReply } from "./use-room";
+import { NOT_CONNECTED, openRoomSocketAhead, runCommandOf, useRoom, type ScheduledReply } from "./use-room";
 import { useThread } from "./use-thread";
 import { ThreadFollowBusContext, threadFollowBus } from "./use-thread-follows";
 
@@ -1864,5 +1864,67 @@ describe("Threads", () => {
       outbox!.receive({ type: "message.created", message: stored("m3", again!), seq: 3 });
       expect(outbox!.closedWith).toBe(1000);
     });
+  });
+});
+
+it("matches overlapping runs of the same shortcut even when the second answers first", async () => {
+  const { result } = joinGeneral();
+  const first = result.current.messageActions.runShortcut("m1", "deploy");
+  const second = result.current.messageActions.runShortcut("m1", "deploy");
+  const [a, b] = socket().sentOfType("shortcut.run").map((frame) => frame.shortcutRunId as string);
+  expect(a).not.toBe(b);
+  socket().receive({ type: "shortcut.ran", shortcutId: "deploy", shortcutRunId: b! });
+  await expect(second).resolves.toBe(true);
+  socket().receive({ type: "error", failed: "shortcut.run", message: "Failed", shortcutId: "deploy", shortcutRunId: a! });
+  await expect(first).resolves.toBe(false);
+});
+
+describe("Running a command", () => {
+  it("requests the newest page before running a command from older history", async () => {
+    const { result } = joinGeneral({ messages: [message("m1")], hasNewer: true });
+    let pending!: Promise<boolean>;
+    act(() => { pending = result.current.runCommand("deploy", "production"); });
+    const sent = socket().sent.filter((frame) => frame.type === "history.around" || frame.type === "command.run");
+    expect(sent.map((frame) => frame.type)).toEqual(["history.around", "command.run"]);
+    const command = socket().sentOfType("command.run")[0]!;
+    socket().receive({ type: "command.ran", commandId: command.commandId as string });
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it("returns the command to the composer when the room goes away before answering", async () => {
+    const { result, unmount } = joinGeneral();
+    const pending = result.current.runCommand("deploy", "production");
+    unmount();
+    await expect(pending).resolves.toBe(false);
+  });
+
+  it("refuses one longer than a frame takes, saying so, and sends nothing", async () => {
+    const sent: ClientFrame[] = [];
+    const warnings: string[] = [];
+    const heard: Array<(frame: ServerFrame) => void> = [];
+    const run = runCommandOf(
+      {
+        send: (frame) => {
+          sent.push(frame);
+          return true;
+        },
+        listen: (frame) => {
+          heard.push(frame);
+          return () => {};
+        },
+      },
+      (message) => warnings.push(message),
+    );
+    await expect(run("deploy", "x".repeat(MAX_MESSAGE_HTML_LENGTH + 1))).resolves.toBe(false);
+    // Nothing went to the room, which drops a frame that long as unrecognized, without the id its
+    // error names, and leaves whoever sent it waiting.
+    expect(sent).toEqual([]);
+    expect(warnings).toEqual([COMMAND_TOO_LONG]);
+
+    // One the room takes goes, and its answer ends the wait.
+    const fitting = run("deploy", "x".repeat(MAX_MESSAGE_HTML_LENGTH));
+    expect(sent).toEqual([expect.objectContaining({ type: "command.run", name: "deploy", text: "x".repeat(MAX_MESSAGE_HTML_LENGTH) })]);
+    heard.at(-1)!({ type: "command.ran", commandId: (sent.at(-1) as { commandId: string }).commandId });
+    await expect(fitting).resolves.toBe(true);
   });
 });

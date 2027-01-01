@@ -546,6 +546,9 @@ function applyFrame(state: RoomState, frame: ServerFrame, now: number): RoomStat
     case "thread.opened":
     case "thread.history":
     case "card.clicked":
+    case "command.ran":
+    // A shortcut's answer, which its picker's menu has closed and the flash tells of.
+    case "shortcut.ran":
     case "pong":
       return state;
   }

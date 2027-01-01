@@ -1,13 +1,14 @@
 import { lazy, Suspense, useContext, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { flushSync } from "react-dom";
 import { MAX_FILE_SIZE, THREAD_DELETED, type LinkPreview, type ScheduledMessage } from "@ember/protocol";
+import type { Command } from "@ember/protocol/bots";
 import { hasPreview, linkedUrls, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, writtenBody } from "@ember/richtext/dom";
-import { AtSign, Microphone, Page, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
+import { AtSign, Microphone, Page, Terminal, Send, SlashSquare, TextSquare, VideoCamera, XmarkCircle } from "@/components/icons/iconoir";
 import { MissingPart, whyMissing, type Missing } from "@/components/lazy-part";
 import { useNameOf } from "@/hooks/use-directory";
 import type { Scheduling } from "@/hooks/use-room";
 import { RoomsContext } from "@/hooks/use-rooms";
-import { fetchLinkPreview, mentionPromptSrc } from "@/lib/api";
+import { fetchCommands, fetchLinkPreview, mentionPromptSrc } from "@/lib/api";
 import { recordsClips, type ClipKind } from "@/lib/clips";
 import { previewOf } from "@/lib/previews";
 import { dropTarget } from "@/lib/drop-target";
@@ -445,6 +446,40 @@ function focusStayedOn(element: Element | null): boolean {
   return !focused || focused === element || focused === document.body;
 }
 
+/**
+ * The name of the command being typed, when a line of `text` begins with "/": the word after it, without
+ * its case, or "" while there's nothing after yet. Null for anything else, whose slash is someone's text.
+ */
+export const commandFragmentOf = (text: string): string | null => {
+  const line = text.split("\n", 1)[0] ?? "";
+  if (!line.startsWith("/")) return null;
+  const after = line.slice(1);
+  const space = after.search(/\s/);
+  return (space === -1 ? after : after.slice(0, space)).toLowerCase();
+};
+
+/**
+ * The commands `commands` offers for `fragment`: those whose names it starts, all of them for "" — but
+ * none once it's one command's name whole, longer names that start with it included, since the menu is
+ * there to find one, and Enter sends one found rather than completing it over what's typed after.
+ */
+export const commandsMatching = (commands: Command[], fragment: string): Command[] => {
+  const matching = commands.filter(({ name }) => name.startsWith(fragment));
+  return commands.some(({ name }) => name === fragment) ? [] : matching;
+};
+
+/**
+ * The command `text` invokes, when it begins with one of `commands`: the one its first word names, by one
+ * case, and whatever was typed after it, its spaces at either end spared.
+ */
+export const commandInvocationOf = (text: string, commands: Command[]): { command: Command; text: string } | null => {
+  const fragment = commandFragmentOf(text);
+  const command = fragment !== null ? commands.find(({ name }) => name === fragment) : undefined;
+  if (!command) return null;
+  const after = text.slice(text.indexOf("/") + 1 + command.name.length);
+  return { command, text: after.trim() };
+};
+
 interface Props {
   roomId: string;
   /** The room's name as the writer reads it, which a DM's names the others in it. */
@@ -495,6 +530,11 @@ interface Props {
    * have scheduled in the room, of which the line over the card counts those where the composer writes.
    */
   scheduling?: ComposerScheduling;
+  /**
+   * Runs `/name text` as an invocation, answering once the bot has heard it, while the room says why one
+   * it refused. Without one, as in a thread, what's typed goes as a message, whatever it starts with.
+   */
+  onRunCommand?: (name: string, text: string) => Promise<boolean>;
   /** Whether the editor takes focus as it shows, except on touch screens, as it does unless something else is to have it. */
   autoFocus?: boolean;
   /** Whether the people @ lists show above the text with a mouse too, as on touch screens: for a composer with something under it that would cut the list off. */
@@ -557,10 +597,10 @@ export function Composer({
   onSendFiles,
   onTyping = ignoreTyping,
   onEditLastMessage,
-  commands,
+  commands: builtIns,
   onCommand,
   scheduling,
-  autoFocus = true,
+  onRunCommand, autoFocus = true,
   mentionsAbove = false,
   inline = false,
   ref,
@@ -629,6 +669,18 @@ export function Composer({
   const [notACommand, setNotACommand] = useState<string | null>(null);
   // Whether a command is running, which another waits for.
   const running = useRef(false);
+  // A registry read belongs to one submission. Editing can change that submission's text,
+  // but consuming the draft or opening a snippet must retire the read before the next draft.
+  const pendingLookup = useRef<symbol | null>(null);
+  // A quote, returned message or saved draft starts a different submission, unlike an edit.
+  const replaceDraft = (written: RichTextEditorHandle, markup: string) => {
+    pendingLookup.current = null;
+    written.replace(markup);
+  };
+  const openSnippet = () => {
+    pendingLookup.current = null;
+    setWritingSnippet(true);
+  };
   // Why the room wouldn't take what's written here, which went back to be changed, until something's sent.
   const [refusal, setRefusal] = useState<{ key: string; why: string } | null>(null);
   const placeholder = threadId !== undefined ? "Reply…" : `Message ${direct ? "" : "#"}${roomName}`;
@@ -642,13 +694,68 @@ export function Composer({
     return keeps;
   };
 
-  // What's written changed, to `body`, or to nothing: the room hears whether you're typing, and it's kept.
+  // The workspace's commands, fetched once what's written first begins with a "/": until then, the
+  // composer of every room and thread has no use for them. One that couldn't be had is asked for again
+  // at the next slash.
+  const [commands, setCommands] = useState<Command[] | null>(null);
+  // The ask for them on its way, which whoever is waiting on it joins, and which one that failed leaves
+  // to be asked again.
+  const asking = useRef<Promise<Command[] | null> | null>(null);
+  const needCommands = (): Promise<Command[] | null> => {
+    if (commands) return Promise.resolve(commands);
+    asking.current ??= fetchCommands().then(
+      (loaded) => {
+        setCommands(loaded.commands);
+        return loaded.commands;
+      },
+      () => {
+        asking.current = null;
+        return null;
+      },
+    );
+    return asking.current;
+  };
+  // The commands as the workspace has them now, asked for again though some were had: what's written
+  // that no command here names is told from a message only once they're had afresh, that one
+  // registered since they came is run, and not posted to the room as its text.
+  const askAnew = (): Promise<Command[] | null> => {
+    asking.current = fetchCommands().then(
+      (loaded) => {
+        asking.current = null;
+        setCommands(loaded.commands);
+        return loaded.commands;
+      },
+      () => {
+        asking.current = null;
+        return null;
+      },
+    );
+    return asking.current;
+  };
+  // In rooms Lexxy owns the slash prompt, including keyboard selection. Composers without
+  // built-ins use the standalone bot list instead.
+  const nativeCommands = onCommand && builtIns?.length ? [
+    ...builtIns,
+    ...(commands ?? []).map(({ name, description, bot }) => ({ name, usage: "", description: description || bot.name })),
+  ] : undefined;
+  // What the menu of commands shows: those `fragment` starts, and the one it highlights, which Enter and
+  // the arrows move among. Empty once nothing matches, so a slash that's no command is sent as written.
+  const [offered, setOffered] = useState<Command[]>([]);
+  const [highlighted, setHighlighted] = useState(0);
+
+  // What's written changed, to `body`, or to nothing: the room hears whether you're typing, and it's kept,
+  // and a command being typed, if the workspace has commands, is looked for.
   const wrote = (body: string | null) => {
     if (body !== null) onTyping(true);
     else if (!wasBlank.current) onTyping(false);
     wasBlank.current = body === null;
     setBlank(body === null);
     keep(body);
+    const fragment = body !== null && onRunCommand !== undefined ? commandFragmentOf(writtenBody(body).plainText) : null;
+    if (fragment === null) return setOffered([]);
+    needCommands();
+    setOffered(!nativeCommands && commands ? commandsMatching(commands, fragment) : []);
+    setHighlighted(0);
   };
 
   // Another composer of this draft has gone, as a thread's in its hang goes from over the thread's own,
@@ -659,6 +766,7 @@ export function Composer({
     setSaved(readSavedDrafts(key));
     const left = readDraft(key) ?? null;
     if (left === kept.current) return;
+    pendingLookup.current = null;
     kept.current = left;
     wasBlank.current = left === null;
     setBlank(left === null);
@@ -672,7 +780,7 @@ export function Composer({
   useImperativeHandle(ref, () => ({
     focus: () => editor.current?.focus(),
     replace: (markup) => {
-      if (editor.current) return editor.current.replace(markup);
+      if (editor.current) return replaceDraft(editor.current, markup);
       // Before the editor shows, as its code loads, the reply is what it opens with.
       replied.current = true;
       setDraft(markup);
@@ -682,12 +790,20 @@ export function Composer({
     giveBack: (markup, why, alsoSend) => {
       const written = editor.current;
       if (!written?.isBlank()) return false;
-      written.replace(markup);
+      replaceDraft(written, markup);
       setRefusal({ key, why });
       if (alsoSend) setAlsoSend(true);
       return true;
     },
   }));
+
+  // What's written when the commands arrive was typed before there were any to match, so the menu is
+  // looked for once more, as the next keystroke would.
+  useEffect(() => {
+    if (nativeCommands || commands === null || !editor.current || editor.current.isBlank()) return;
+    const fragment = commandFragmentOf(writtenBody(editor.current.value()).plainText);
+    if (fragment !== null) setOffered(commandsMatching(commands, fragment));
+  }, [commands]);
 
   // Up Arrow, with nothing written, edits your newest message. It's taken only from the composer or the
   // page itself, not from other fields or the editor of another message.
@@ -798,6 +914,16 @@ export function Composer({
     written.focus();
   };
 
+  // Complete only the leading name, keeping any arguments and later paragraphs intact.
+  const pickedCommand = (command: Command) => {
+    const written = editor.current;
+    if (!written) return;
+    const markup = written.value();
+    written.replace(markup.replace(/^(?:<[^>]+>)*\/[a-z0-9_-]*/i, (prefix) =>
+      prefix.slice(0, prefix.lastIndexOf("/") + 1) + command.name + (/^\s/.test(markup.slice(prefix.length)) ? "" : " "),
+    ));
+  };
+
   // This render's send, for a message that waits on its room's counts or its writer's say, so that the
   // files picked by then go with it.
   const sendNow = useRef(send);
@@ -808,6 +934,7 @@ export function Composer({
   // What's written is done with, as a command that's run is: the room hears you've stopped typing, and a
   // link's preview, asked for or added, goes with it, leaving the next message's links their own.
   const doneWith = (written: RichTextEditorHandle) => {
+    pendingLookup.current = null;
     written.clear();
     wrote(null);
     setUsage(null);
@@ -866,7 +993,8 @@ export function Composer({
       keepSaved(drafts);
       return setNotSaved(true);
     }
-    written.replace(opened.body);
+    // Only a successful swap retires the submission that belonged to the previous draft.
+    replaceDraft(written, opened.body);
     linkPreviews.dropped();
   };
 
@@ -933,7 +1061,7 @@ export function Composer({
   const writeAgain = (markup: string) => {
     const written = editor.current;
     if (!written) restoreDraft(key, markup);
-    else if (written.isBlank()) written.replace(markup);
+    else if (written.isBlank()) replaceDraft(written, markup);
   };
 
   // Runs the command written, as Slack does: /shrug sends the message with ¯\_(ツ)_/¯ at its end, and the
@@ -949,7 +1077,7 @@ export function Composer({
       const left = bodyAfter(markup, 1 + typed.name.length);
       if (isBlankBody(left)) doneWith(written);
       else written.replace(left);
-      return setWritingSnippet(true);
+      return openSnippet();
     }
     if (running.current) return;
     running.current = true;
@@ -969,6 +1097,47 @@ export function Composer({
     if (disabled || beingScheduled.current || sending.current) return;
     const written = editor.current;
     const command = written && onCommand && !written.isBlank() ? commandIn(written.value()) : null;
+    if (command?.command) {
+      pendingLookup.current = null;
+      return run(written!, command);
+    }
+    if (written && !written.isBlank() && onRunCommand && commandFragmentOf(writtenBody(written.value()).plainText) !== null) {
+      if (running.current || pendingLookup.current) return;
+      void (async () => {
+        // A cached miss gets one fresh lookup. Each wait can change the draft completely.
+        for (const refresh of [false, true]) {
+          const lookup = Symbol();
+          pendingLookup.current = lookup;
+          const known = await (refresh ? askAnew() : needCommands());
+          if (pendingLookup.current !== lookup) return;
+          pendingLookup.current = null;
+          const current = editor.current;
+          if (!current || current.isBlank()) return;
+          const markup = current.value();
+          const typed = onCommand ? commandIn(markup) : null;
+          if (typed?.command) return run(current, typed);
+          const text = typed?.plainText ?? writtenBody(markup).plainText;
+          if (commandFragmentOf(text) === null) return sendWritten();
+          if (!known) return setNotACommand("Commands couldn't be loaded. Try again.");
+          const invocation = commandInvocationOf(text, known);
+          if (!invocation) {
+            if (!refresh && commands !== null) continue;
+            return typed ? run(current, typed) : sendWritten();
+          }
+          running.current = true;
+          try {
+            doneWith(current);
+            setOffered([]);
+            if (!(await onRunCommand(invocation.command.name, invocation.text).catch(() => false))) writeAgain(markup);
+          } finally {
+            running.current = false;
+          }
+          return;
+        }
+      })();
+      return;
+    }
+    pendingLookup.current = null;
     if (command) return run(written!, command);
     if (written && !written.isBlank()) sendWritten();
     else send();
@@ -996,10 +1165,30 @@ export function Composer({
       event.preventDefault();
       event.stopPropagation();
       if (uploadsFiles(event)) fileField.current?.click();
-      else setWritingSnippet(true);
+      else openSnippet();
       return;
     }
-    // Enter picks from an open list, such as the people to mention.
+    // Enter picks from an open list, such as the people to mention, and so does the menu of commands,
+    // which the arrows move in and Escape shuts.
+    if (!editor.current?.hasOpenPrompt() && offered.length > 0) {
+      if (pressedAlone(event, "ArrowDown")) {
+        event.preventDefault();
+        return void setHighlighted((at) => (at + 1) % offered.length);
+      }
+      if (pressedAlone(event, "ArrowUp")) {
+        event.preventDefault();
+        return void setHighlighted((at) => (at + offered.length - 1) % offered.length);
+      }
+      if (pressedAlone(event, "Escape")) {
+        event.preventDefault();
+        return setOffered([]);
+      }
+      if (pressedAlone(event, "Tab") || sendsMessage(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return pickedCommand(offered[highlighted]!);
+      }
+    }
     if (editor.current?.hasOpenPrompt()) return;
     if (breaksLine(event) && editor.current?.startNewBlock()) {
       // Where Enter sends, Shift+Enter starts a list's next item, or ends the list, and ends a heading.
@@ -1035,6 +1224,32 @@ export function Composer({
         {...dropTarget(picked.add)}
       >
         <TypingIndicator typists={typing} />
+        {/* The commands what's written begins with, each with its bot's name, what it's for, and the
+            picture of a prompt its kind uses. In the flow, where the files picked wait, since covering
+            the room's messages would hide what a command's answer replies to. */}
+        {offered.length > 0 && (
+          <div role="listbox" aria-label="Commands" className="flex max-h-[50vh] flex-col overflow-y-auto rounded-[12px] border bg-surface pb-1">
+            {offered.map((command, at) => (
+              <button
+                key={command.id}
+                type="button"
+                role="option"
+                aria-selected={at === highlighted}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => pickedCommand(command)}
+                className={cn(
+                  "flex w-full cursor-pointer items-baseline gap-x-[1ch] px-4 py-1.5 text-start text-[14px] leading-5 touch:min-h-11 touch:items-center touch:py-0",
+                  at === highlighted ? "bg-hover" : "[@media(hover:hover)_and_(pointer:fine)]:hover:bg-hover",
+                )}
+              >
+                <Terminal className="size-5 shrink-0 self-center opacity-70" />
+                <span className="shrink-0 font-semibold text-message-ink">/{command.name}</span>
+                {command.description !== null && <span className="truncate text-muted-foreground">{command.description}</span>}
+                <span className="ms-auto shrink-0 text-muted-foreground">{command.bot.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {/* What's scheduled here, the files picked, those too large to send, and the command being written, or a / that names none, or drafts that couldn't be saved, or what couldn't be scheduled or recorded. */}
         <div
           className={cn(
@@ -1113,7 +1328,7 @@ export function Composer({
                     usage?.name === "invite" || usage?.name === "msg" ? mentionPromptSrc(null) : mentionPromptSrc(roomId, threadId === undefined && !direct)
                   }
                   rooms={rooms}
-                  commands={onCommand && commands}
+                  commands={nativeCommands}
                   // Under the text on touch screens are the keyboard and the home indicator.
                   mentionsAbove={mentionsAbove || hasTouchKeyboard()}
                   // Opened again, it leaves focus where it is, with whatever is in front of it now.
@@ -1146,7 +1361,7 @@ export function Composer({
             <AttachMenu
               disabled={disabled}
               onUpload={() => fileField.current?.click()}
-              onSnippet={() => setWritingSnippet(true)}
+              onSnippet={openSnippet}
               onRecordClip={clips ? recordClip : undefined}
               clipsInRow={() => shownInRow(videoClipButton.current)}
               drafts={drafts}

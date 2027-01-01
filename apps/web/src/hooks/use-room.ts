@@ -1,6 +1,7 @@
 import { createContext, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   CloseCode,
+  COMMAND_TOO_LONG,
   HISTORY_PAGE_SIZE,
   isInRoom,
   isMessageTooLong,
@@ -84,6 +85,25 @@ export function messageActionsOf({ send, listen }: RoomFrames, warn: (message: s
           if (frame.type === "card.clicked" && frame.clickId === clickId) answered(true);
           else if (frame.type === "error" && frame.clickId === clickId) answered(false);
           else if (frame.type === "welcome" || frame.type === "resumed") answered(false);
+        });
+      });
+    },
+    runShortcut: (messageId, shortcutId) => {
+      const shortcutRunId = crypto.randomUUID();
+      if (!sendOrWarn({ type: "shortcut.run", shortcutId, shortcutRunId, messageId })) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const answered = (went: boolean) => {
+          stop();
+          resolve(went);
+        };
+        // The room answers once the bot has, or says why it didn't, which the flash says, as a command's
+        // does. A room that lets the page in again has lost the answer, if not the run.
+        const stop = listen((frame) => {
+          if (frame.type === "shortcut.ran" && frame.shortcutRunId === shortcutRunId) answered(true);
+          else if (frame.type === "error" && frame.shortcutRunId === shortcutRunId) {
+            warn(frame.message);
+            answered(false);
+          } else if (frame.type === "welcome" || frame.type === "resumed") answered(false);
         });
       });
     },
@@ -204,6 +224,45 @@ export function schedulingOf({ send, listen }: SchedulingFrames): Scheduling {
 }
 
 /**
+ * Runs `/name text` as an invocation, over `frames`, answering whether the room took it: it answers
+ * `command.ran` once the bot has heard it, or says why it didn't, which the room shows. A room that lets
+ * the page in again has lost the command's answer, if not the command, as it has a click's.
+ */
+export function runCommandOf({ send, listen }: RoomFrames, warn: (message: string) => void, pending = new Set<() => void>(), toNewest?: () => void): (name: string, text: string) => Promise<boolean> {
+  return (name, text) => {
+    // One longer than a frame takes is refused before it's sent, that what's written stays to be cut
+    // down: the room would drop the frame as unrecognized, with no `commandId` for an error to name,
+    // and leave whoever sent it waiting while their writing is gone.
+    if (text.length > MAX_MESSAGE_HTML_LENGTH) {
+      warn(COMMAND_TOO_LONG);
+      return Promise.resolve(false);
+    }
+    toNewest?.();
+    const commandId = crypto.randomUUID();
+    if (!send({ type: "command.run", commandId, name, text })) {
+      warn("Not connected. Try again once you're reconnected.");
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      const cancel = () => answered(false);
+      const answered = (went: boolean) => {
+        pending.delete(cancel);
+        stop();
+        resolve(went);
+      };
+      pending.add(cancel);
+      const stop = listen((frame) => {
+        if (frame.type === "command.ran" && frame.commandId === commandId) answered(true);
+        else if (frame.type === "error" && frame.commandId === commandId) {
+          warn(frame.message);
+          answered(false);
+        } else if (frame.type === "welcome" || frame.type === "resumed") answered(false);
+      });
+    });
+  };
+}
+
+/**
  * The address a room's socket is opened at ahead of the room: a hidden tab's, so that the room reads nothing
  * for it, nor counts its person as there to see what's said, until it shows and says whether the tab is shown.
  */
@@ -231,6 +290,7 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
   const [around] = useState(openedAt);
   const socket = useRef<ReconnectingSocket | null>(null);
   const listeners = useRef(new Set<(frame: ServerFrame) => void>());
+  const pendingCommands = useRef(new Set<() => void>());
   const lastTypingStarted = useRef(-Infinity);
   const sessionChanged = useEffectEvent(onSessionChanged);
   const isSomeoneElse = useEffectEvent((user: User) => user.id !== me.id);
@@ -379,6 +439,7 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
       visibility.stop();
       room.close();
       socket.current = null;
+      for (const cancel of pendingCommands.current) cancel();
       // Leaving the room loses none of what was written here: the outbox sends what hasn't gone.
       handOver(roomId, leftUnsent(latest.current));
     };
@@ -502,11 +563,12 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
 
   const messageActions = useMemo(() => messageActionsOf(frames, warn), [frames, warn]);
   const scheduling = useMemo(() => schedulingOf({ send, listen: (listener) => listenForAnswers(answers, listener) }), [send, answers]);
+  const runCommand = useMemo(() => runCommandOf(frames, warn, pendingCommands.current, toNewest), [frames, warn, toNewest]);
 
   const dismissNotice = useCallback(() => dispatch({ type: "dismiss-notice" }), []);
   const givenBack = useCallback((clientMessageId: string, taken: boolean) => dispatch({ type: "given-back", clientMessageId, taken }), []);
 
-  return { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack };
+  return { state, frames, postMessage, postFiles, runCommand, typing, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack };
 }
 
 /**
