@@ -24,8 +24,8 @@ import { RoomHeader } from "./room-header";
 import { RoomNotice } from "./room-notice";
 import { ThreadPanel } from "./thread-panel";
 
-/** Where a thread covers its room, rather than showing beside it: below 1180px wide. */
-const THREAD_COVERS_ROOM = "(width < 73.75rem)";
+/** Where a thread or the Saved pane covers its room, rather than showing beside it: below 1180px wide. */
+export const THREAD_COVERS_ROOM = "(width < 73.75rem)";
 
 /** Who joined the workspace, and when, in a DM started as they did, which its timeline opens with, or null. */
 function joinedIn(room: Room): { user: User; at: string } | null {
@@ -58,6 +58,8 @@ interface Props {
   involvement: Involvement;
   /** When the room was marked unread as of when it was opened, which the timeline draws a New line at, or null. */
   newSince?: string | null;
+  /** Whether the Saved pane covers the room, which leaves it nothing to reach and keeps it from counting as seen. */
+  savedCovered?: boolean;
   /** Called as its bell saves this person's level in the room, or a command changes a room, with what gives the room what the server answers. */
   askForRoom: () => (answer: RoomAnswer) => void;
   /** This person's rooms, as their sidebar has them, which commands can name. */
@@ -91,7 +93,7 @@ export function RoomView({
   gone,
   onStarred,
   involvement,
-  newSince = null,
+  newSince = null, savedCovered = false,
   askForRoom,
   rooms,
   onOpenDirects,
@@ -101,7 +103,7 @@ export function RoomView({
   onGone,
   ref,
 }: Props) {
-  const { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack } = useRoom(room.id, me, onSessionChanged, messageId);
+  const { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack } = useRoom(room.id, me, onSessionChanged, messageId, !savedCovered);
   const threadFollows = useRoomThreadFollows(room, me.id, state.connections, onFailed);
   // Schedule for later, in the room's composer and its thread's, each saying when a message it schedules will be sent.
   const flash = useFlash();
@@ -144,8 +146,9 @@ export function RoomView({
   const { editing, editors } = useMessageEditors(composer);
   useImperativeHandle(ref, () => ({ focusComposer: editors.returnFocus }), [editors]);
   useGivingBack(state.messages, composer, givenBack);
-  // A thread that covers the room leaves nothing of it to reach until it's closed.
-  const covered = useMediaQuery(THREAD_COVERS_ROOM) && threadId !== undefined;
+  // A thread that covers the room leaves nothing of it to reach until it's closed, and so does the
+  // Saved pane, where it covers the room rather than sitting beside it.
+  const covered = (useMediaQuery(THREAD_COVERS_ROOM) && threadId !== undefined) || savedCovered;
 
   // Up Arrow edits the newest message you wrote, unless it's still on its way, or the timeline is reading
   // older history and may not hold it.

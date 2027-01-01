@@ -266,6 +266,7 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | **Hangs (Slack's huddles), by voice, camera and shared screen** | ✅ for up to 50 people | ✅ (Free: two people, for up to 30 minutes) |
 | **Files** | ✅ up to 250 MB each | ✅ up to 1 GB each |
 | **Search** | ✅ every message in your rooms and DMs, with filters for rooms, people, links, files and threads | ✅ (Free: the last 90 days) |
+| **Saved items** | ✅ save a message for later, in a pane of your own | ✅ |
 | **Unread, Activity, sidebar sections, muted rooms, per-room notifications** | ✅ | ✅ (Free: no sections of your own) |
 | **Phones** | ✅ installable web app with push notifications | ✅ native iPhone and Android apps |
 | **Computers** | ✅ any modern browser, installed as an app, or Ember's app for Mac | ✅ native Mac, Windows and Linux apps, or the browser |
@@ -284,7 +285,7 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | **Canvases and lists** | — | ✅ |
 | **Channels shared with other companies** | — | ✅ Slack Connect |
 | **Reminders** | — | ✅ |
-| **Pinned and saved messages, and custom status** | — | ✅ |
+| **Pinned messages and custom status** | — | ✅ |
 | **Guest accounts** | — | ✅ on paid plans |
 | **Exports of every message, DMs included** | — not yet | ✅ on Business+ and up |
 | **Support** | GitHub issues | ✅ 24/7 on Business+ |

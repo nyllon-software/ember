@@ -5,15 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountContext } from "@/hooks/use-account";
 import { PeopleContext, type People } from "@/hooks/use-directory";
 import { PAUSE_CHOICES, pauseEnd, pauseEndLabel } from "@/lib/notifications-pause";
-import { Rail, type Activity, type RailPage } from "./rail";
+import { Rail, type Activity, type RailPage, type Saved } from "./rail";
 import { OpenSearchContext } from "./search-box";
 
 const ada = { id: "u1", name: "Ada Lovelace", administrator: false };
 const activityOff: Activity = { on: false, unread: 0, onToggle: () => {} };
+const savedClosed: Saved = { on: false, count: 0, onToggle: () => {} };
 
-/** The rail for the page `current` names, as `me` sees it, with `newRelease` out since this Ember's. */
-const railAt = (current: RailPage, activity = activityOff, me = ada, onNewDirect = () => {}, newRelease: string | null = null) => (
-  <Rail me={me} workspaceName="Analytical Engines" current={current} activity={activity} newRelease={newRelease} onNewDirect={onNewDirect} askForPause={() => () => {}} onFailed={() => {}} />
+/** The rail for the page `current` names, as `me` sees it, with `newRelease` out since this Ember's, and `saved` beside Activity. */
+const railAt = (current: RailPage, activity = activityOff, me = ada, onNewDirect = () => {}, newRelease: string | null = null, saved = savedClosed) => (
+  <Rail me={me} workspaceName="Analytical Engines" current={current} activity={activity} saved={saved} newRelease={newRelease} onNewDirect={onNewDirect} askForPause={() => () => {}} onFailed={() => {}} />
 );
 
 afterEach(() => history.replaceState(null, "", "/"));
@@ -27,6 +28,7 @@ describe("Rail", () => {
       "Home",
       "DMs",
       "Activity",
+      "Saved",
       "Search",
       "Workspace",
       "Pause notifications",
@@ -78,7 +80,7 @@ describe("Rail", () => {
   it("marks Admin with a dot while reports are open too, saying how many", () => {
     const grace = { ...ada, administrator: true };
     const rail = (openReports: number, newRelease: string | null = null) => (
-      <Rail
+      <Rail saved={savedClosed}
         me={grace}
         workspaceName="Analytical Engines"
         current="home"
@@ -167,6 +169,7 @@ describe("Rail", () => {
       Home: "iconoir-home",
       DMs: "iconoir-multi-bubble",
       Activity: "iconoir-bell",
+      Saved: "iconoir-bookmark",
       Search: "iconoir-search",
       Workspace: "iconoir-box",
       "Pause notifications": "iconoir-bell-off",
@@ -185,7 +188,7 @@ describe("Search box", () => {
   });
 
   it("has Search in the drawer too where the drawer holds the rail alone, with no search field", () => {
-    render(<Rail me={ada} workspaceName="Analytical Engines" current="workspace" activity={activityOff} newRelease={null} onNewDirect={() => {}} searchInDrawer askForPause={() => () => {}} onFailed={() => {}} />);
+    render(<Rail saved={savedClosed} me={ada} workspaceName="Analytical Engines" current="workspace" activity={activityOff} newRelease={null} onNewDirect={() => {}} searchInDrawer askForPause={() => () => {}} onFailed={() => {}} />);
     expect(screen.getByRole("link", { name: "Search" })).toHaveClass("hidden", "md:no-top-bar:flex", "max-md:flex");
   });
 
@@ -256,6 +259,35 @@ describe("Activity filter", () => {
     rerender(railAt("room", { ...activityOff, unread: 0 }));
     expect(activity).not.toHaveAttribute("aria-description");
     expect(activity).toHaveTextContent(/^Activity$/);
+  });
+});
+
+describe("Saved control", () => {
+  it("toggles Saved and shows it pressed while the pane is open", async () => {
+    const onToggle = vi.fn();
+    const { rerender } = render(railAt("home", activityOff, ada, () => {}, null, { on: false, count: 0, onToggle }));
+    const saved = screen.getByRole("button", { name: "Saved" });
+    expect(saved).toHaveAttribute("title", "Show saved messages");
+    expect(saved).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(saved);
+    expect(onToggle).toHaveBeenCalledOnce();
+
+    rerender(railAt("home", activityOff, ada, () => {}, null, { on: true, count: 1, onToggle }));
+    expect(saved).toHaveAttribute("aria-pressed", "true");
+    expect(saved).toHaveClass("aria-pressed:bg-hover", "aria-pressed:text-foreground");
+  });
+
+  it("counts saved messages in a pill at its corner, hidden at none", () => {
+    const { rerender } = render(railAt("room", activityOff, ada, () => {}, null, { on: false, count: 2, onToggle: () => {} }));
+    const saved = screen.getByRole("button", { name: "Saved" });
+    expect(saved).toHaveAccessibleDescription("2 saved");
+    const pill = within(saved).getByText("2");
+    expect(pill).toHaveAttribute("aria-hidden", "true");
+    expect(pill).toHaveClass("absolute", "h-[17px]", "min-w-[17px]", "border-2", "border-surface", "bg-foreground", "text-[10px]", "text-background");
+
+    rerender(railAt("room", activityOff, ada, () => {}, null, { on: false, count: 0, onToggle: () => {} }));
+    expect(saved).not.toHaveAttribute("aria-description");
+    expect(saved).toHaveTextContent(/^Saved$/);
   });
 });
 
@@ -339,7 +371,7 @@ describe("Pause notifications", () => {
   /** The rail, with the people directory listing `people`, saying what's saved by `onPaused`. */
   const railWith = (people: People, onPaused = vi.fn()) => (
     <PeopleContext value={people}>
-      <Rail me={ada} workspaceName="Analytical Engines" current="home" activity={activityOff} newRelease={null} onNewDirect={() => {}} askForPause={() => onPaused} onFailed={() => {}} />
+      <Rail saved={savedClosed} me={ada} workspaceName="Analytical Engines" current="home" activity={activityOff} newRelease={null} onNewDirect={() => {}} askForPause={() => onPaused} onFailed={() => {}} />
     </PeopleContext>
   );
   /** Answers each pause with Ada paused as it asks. */

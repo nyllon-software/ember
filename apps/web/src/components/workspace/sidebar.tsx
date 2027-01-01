@@ -81,6 +81,8 @@ interface Props {
   /** Whether the Threads page is the one showing. */
   onThreads?: boolean;
   currentRoomId: string | null;
+  /** The room that counts as read while it's shown, which the Saved pane covering a room says it isn't yet, and null for none. `currentRoomId` unless said otherwise. */
+  readRoomId?: string | null;
   /** Whether Activity is on, which shows only the rows marked unread. */
   unreadOnly: boolean;
   /** How many AI agents they can ask, which Available Agents says, under the DMs, while there are any. */
@@ -141,6 +143,7 @@ export function Sidebar({
   threadMentions = 0,
   onThreads = false,
   currentRoomId,
+  readRoomId = currentRoomId,
   unreadOnly,
   agents,
   agentsOpen,
@@ -152,7 +155,7 @@ export function Sidebar({
 }: Props) {
   const { tagline, huddles: hangsOn } = useAccount();
   const goingOn = useMemo(() => hangsGoingOn(rooms, hangs).length, [rooms, hangs]);
-  const { shared, directs } = useMemo(() => apart(unreadOnly ? rooms.filter((room) => markedUnread(room, currentRoomId)) : rooms), [rooms, unreadOnly, currentRoomId]);
+  const { shared, directs } = useMemo(() => apart(unreadOnly ? rooms.filter((room) => markedUnread(room, readRoomId)) : rooms), [rooms, unreadOnly, readRoomId]);
   const shown = useMemo(() => new Set(shared.map((room) => room.id)), [shared]);
   const nameOf = (roomId: RoomId) => {
     const room = rooms.find((r) => r.id === roomId);
@@ -183,7 +186,7 @@ export function Sidebar({
   };
   /** A room's row, set in under its section's name by `className` when it's in one. */
   const roomRow = (room: SharedSidebarRoom, className?: string) => {
-    const unread = markedUnread(room, currentRoomId);
+    const unread = markedUnread(room, readRoomId);
     const mentions = unread ? room.mentionCount : undefined;
     const muted = isMuted(room);
     const star = starred.has(room.id);
@@ -262,7 +265,7 @@ export function Sidebar({
           {grouped.sections.map(({ section, rooms }) => {
             const isFolded = folded.has(section.id);
             // Folded, it shows only the rooms marked unread, and the one open.
-            const shownRooms = isFolded ? rooms.filter((room) => room.id === currentRoomId || markedUnread(room, currentRoomId)) : rooms;
+            const shownRooms = isFolded ? rooms.filter((room) => room.id === currentRoomId || markedUnread(room, readRoomId)) : rooms;
             return (
               <SectionRooms key={section.id} section={section} folded={isFolded} onFold={() => fold(section.id, !isFolded)}>
                 {shownRooms.map((room) => roomRow(room, "ml-3"))}
@@ -295,7 +298,7 @@ export function Sidebar({
             room={room}
             meId={meId}
             current={room.id === currentRoomId}
-            unreadId={markedUnread(room, currentRoomId) ? unreadId : null}
+            unreadId={markedUnread(room, readRoomId) ? unreadId : null}
             mutedId={isMuted(room) ? mutedId : null}
             hang={hangs[room.id]}
             onClick={(event) => select(event, room.id)}

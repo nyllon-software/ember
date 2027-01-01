@@ -1,6 +1,7 @@
 import { useContext, type MouseEvent } from "react";
 import type { DirectoryUser, Me, NavigationSlot } from "@ember/protocol";
 import { PageLink } from "@/components/page-link";
+import { Bookmark } from "@/components/icons/iconoir";
 import { useAccount } from "@/hooks/use-account";
 import { usePausedUntil } from "@/hooks/use-directory";
 import { NEW_DIRECT_PATH, PROFILE_PATH, SEARCHES_PATH, WORKSPACE_SETTINGS_PATH } from "@/hooks/use-route";
@@ -85,6 +86,42 @@ function ActivityButton({ on, unread, onToggle }: Activity) {
   );
 }
 
+/** The Saved control: whether the pane is open, and how many messages are saved for later. */
+export interface Saved {
+  on: boolean;
+  count: number;
+  onToggle: () => void;
+}
+
+/**
+ * Saved, which opens the pane of messages you've saved for later while it's pressed, with how many there
+ * are in an ink pill at its corner, hidden at none, as Activity counts its unread. Saved isn't one of the
+ * icons an administrator picks, so it's Iconoir's bookmark itself.
+ */
+function SavedButton({ on, count, onToggle }: Saved) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-description={count > 0 ? `${count} saved` : undefined}
+      title="Show saved messages"
+      onClick={onToggle}
+      className={cn(RAIL_LINK, "aria-pressed:bg-hover aria-pressed:text-foreground")}
+    >
+      <Bookmark className="size-[22px]" />
+      <span>Saved</span>
+      {count > 0 && (
+        <span
+          aria-hidden="true"
+          className="absolute top-px right-[5px] inline-flex h-[17px] min-w-[17px] items-center justify-center rounded-[12px] border-2 border-surface bg-foreground px-[3px] text-[10px] leading-none font-semibold text-background"
+        >
+          {count}
+        </span>
+      )}
+    </button>
+  );
+}
+
 /**
  * The page shown, whose links the rail marks: every link to the page's own path (the logo and Home at
  * home, Search on search, whatever's searched for, Admin or Workspace on workspace settings, your avatar
@@ -98,6 +135,8 @@ interface Props {
   workspaceName: string;
   current: RailPage;
   activity: Activity;
+  /** The Saved control: whether the pane is open, and how many messages are saved for later. */
+  saved: Saved;
   /** The release of Ember out since this one, such as "0.2", which Admin marks for an administrator, or null for none. */
   newRelease: string | null;
   /** How many reports are open, which Admin marks for an administrator too. */
@@ -122,7 +161,7 @@ interface Props {
  * Search where nothing else has it: on a phone in landscape, which has no top bar, and in the drawer
  * when it holds the rail alone. Your avatar has a half-moon while you've paused your notifications.
  */
-export function Rail({ me, workspaceName, current, activity, newRelease, openReports = 0, onNewDirect, searchInDrawer = false, askForPause, onFailed }: Props) {
+export function Rail({ me, workspaceName, current, activity, saved, newRelease, openReports = 0, onNewDirect, searchInDrawer = false, askForPause, onFailed }: Props) {
   const { logo } = useAccount();
   const paused = usePausedUntil(me.id) !== null;
   const openSearch = useContext(OpenSearchContext);
@@ -156,6 +195,7 @@ export function Rail({ me, workspaceName, current, activity, newRelease, openRep
       {/* Never marked, since its address opens New direct message over the last room visited. */}
       <RailLink slot="dms" label="DMs" href={NEW_DIRECT_PATH} current={false} onClick={opensNewDirect(onNewDirect)} />
       <ActivityButton {...activity} />
+      <SavedButton {...saved} />
       {/* Opens the search box in place, for everything, where nothing else does: on a phone in landscape,
           which has neither the top bar's search field nor the drawer's, and too little height for either,
           and in the drawer, at 900px and below, when it has no search field. */}

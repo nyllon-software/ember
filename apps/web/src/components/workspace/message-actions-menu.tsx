@@ -17,13 +17,14 @@ import {
 } from "react";
 import { QUICK_REACTION_COUNT, REACTIONS, type Message, type StoredFile } from "@ember/protocol";
 import type { DisplayNode } from "@ember/richtext/dom";
-import { Bell, BellOff, ChatPlusIn, Copy, Download, Edit, Emoji, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
+import { Bookmark, Bell, BellOff, ChatPlusIn, Copy, Download, Edit, Emoji, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { ShareButton } from "@/components/share-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { mentionedPerson, PeopleContext, useNameOf } from "@/hooks/use-directory";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { RoomsContext } from "@/hooks/use-rooms";
+import { useSaver } from "@/hooks/use-saves";
 import { permalinkOf } from "@/hooks/use-route";
 import { ThreadFollowContext, threadFollowLabel } from "@/hooks/use-thread-follows";
 import { copyWithSuccess } from "@/lib/clipboard";
@@ -176,6 +177,9 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   useEffect(() => {
     if (actionsOpen && canFollow) threadFollows.ensureLoaded?.(message);
   }, [actionsOpen, canFollow, threadFollows, message]);
+  // The message's save, when the workspace has heard of one, which More actions saves or forgets.
+  const saver = useSaver();
+  const savedHere = saver?.saveOf(message.id) ?? null;
 
   const show = (byHovering: boolean) => {
     hoverOpened.current = byHovering;
@@ -242,6 +246,14 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
     if (!confirm("Are you sure you want to delete this message?")) return;
     close();
     if (!onDelete()) trigger.current?.focus({ preventScroll: true });
+  };
+
+  // Save for later, or forget it again, closes the bar as the other items that act at once do.
+  const toggleSaved = () => {
+    if (!saver) return;
+    close();
+    if (savedHere) void saver.forget(savedHere.id);
+    else void saver.save(message.roomId, message.id);
   };
 
   const focusFirstReaction = () => {
@@ -513,6 +525,20 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
               </ActionTooltip>
             )}
             {message.attachment && <FileActions file={message.attachment} />}
+            {/* Save for later is in the bar for fingers, beside More actions. */}
+            {saver && !overlapping && (
+              <ActionTooltip label={savedHere ? "Saved" : "Save for later"}>
+                <button
+                  type="button"
+                  aria-label={savedHere ? "Saved" : "Save for later"}
+                  aria-pressed={savedHere !== null}
+                  className={cn(ACTION, "aria-pressed:bg-hover")}
+                  onClick={toggleSaved}
+                >
+                  <Bookmark />
+                </button>
+              </ActionTooltip>
+            )}
             {/* As Campfire's `.message__edit-btn` shows (messages.css). */}
             {editable && (
               <ActionTooltip label="Edit">
@@ -567,6 +593,14 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
             hidden={!actionsOpen}
             className={cn(PANEL, "w-max max-w-full justify-self-end overflow-y-auto overscroll-contain p-1 group-data-[panel-above]/menu:-order-1")}
           >
+            {/* What the workspace keeps of someone's saves knows whether this message is one of them, so the
+                item saves it for later, or forgets it again. Where nobody's saves are kept, it's nothing. */}
+            {saver && (
+              <button type="button" aria-pressed={savedHere !== null} className={ITEM} onClick={toggleSaved}>
+                <Bookmark />
+                {savedHere ? "Saved" : "Save for later"}
+              </button>
+            )}
             {/* Quoting a file message would quote nothing, as its text is empty, and a hang's message and a join line show none of their own. */}
             {!message.attachment && !message.huddle && !message.joined && (
               <QuoteButton message={message} nodes={nodes} className={ITEM} onQuote={quote}>

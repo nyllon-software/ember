@@ -15,11 +15,13 @@ import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
 import { useHost } from "@/hooks/use-host";
 import { useHang } from "@/hooks/use-hang";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { useMounted } from "@/hooks/use-mounted";
 import { usePageShown } from "@/hooks/use-page-shown";
 import { useReleaseCheck } from "@/hooks/use-release-check";
 import { ReportingContext, type OpenReport, type ReportTarget } from "@/hooks/use-reporting";
 import { useSidebar } from "@/hooks/use-sidebar";
+import { SavesContext, useSaves } from "@/hooks/use-saves";
 import { ThreadFollowBusContext } from "@/hooks/use-thread-follows";
 import { agentsToAsk, canAsk } from "@/lib/agents";
 import { answerHuddleInvitation, ApiError, changeBlock, dismissInvitation, fetchWorkspaceSettings, isSignedOut, startDirect } from "@/lib/api";
@@ -47,7 +49,8 @@ import { PageGrid } from "./page-grid";
 import { DrawerOpen, PageHeader } from "./page-header";
 import { PersonCardProvider } from "./person-card";
 import { Rail, type RailPage } from "./rail";
-import { RoomView, type RoomViewHandle } from "./room-view";
+import { RoomView, THREAD_COVERS_ROOM, type RoomViewHandle } from "./room-view";
+import { SavedPanel } from "./saved-panel";
 import { OpenSearchContext, SearchBox, type SearchBoxOptions } from "./search-box";
 import { SettingsLayout, settingsSectionOf, type SettingsPlace } from "./settings-navigation";
 import { settingsNotifications } from "./settings-notifications";
@@ -308,6 +311,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
   const directory = useDirectory();
   // The invitations into hangs that ring in this tab, as the workspace socket brings them and says they're answered.
   const [invitations, changeInvitations] = useReducer(invitationsReducer, NO_INVITATIONS);
+  const savesChanged = useRef<() => void>(() => {});
   const {
     list,
     answered,
@@ -323,7 +327,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
     threadsHeard,
     threadFollows,
     listsHeard,
-  } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations);
+  } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations, () => savesChanged.current());
   const [drawerOpen, setDrawerOpen] = useState(false);
   // New direct message, while it's open, with the link that opened it, which gets focus back, or null
   // when its address did.
@@ -622,6 +626,17 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
     },
     [failed],
   );
+  // The messages saved for later, whose list comes when the page loads, and again after a save or a
+  // remove here or in another tab.
+  const saver = useSaves(failed);
+  useEffect(() => { savesChanged.current = saver.load; }, [saver.load]);
+  // Whether the Saved pane is open beside the room, which lives as long as the page, as Activity's
+  // filter does. A thread open beside the room takes its place, so one opening closes the other, and
+  // a permalink followed closes it too, where below 1180px wide it covers the message it jumped to.
+  const [savedOpen, setSavedOpen] = useState(false);
+  useEffect(() => {
+    if (route.page === "room" && (route.threadId !== undefined || route.messageId !== undefined)) setSavedOpen(false);
+  }, [route]);
   // A room just saved takes its place in the list, and one that's gone leaves it.
   const listRoom = useCallback((room: Room) => changeRooms({ type: "saved", room }), []);
   const unlistRoom = useCallback((roomId: RoomId) => changeRooms({ type: "gone", roomId }), []);
@@ -811,9 +826,21 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
   const unreadThreads = list?.unreadThreads ?? 0;
   const threadMentions = list?.threadMentions ?? 0;
   const badgeUnreadThreads = list?.badgeUnreadThreads ?? 0;
+  // The rail's Saved control, by Activity's conventions: it opens the pane beside the room shown, or
+  // goes home to the last room visited for it from a page of community settings. Opening it asks for
+  // the list again, which a failed ask never brought, but never asks a room for anything, so it marks
+  // nothing read.
+  const coversRoom = useMediaQuery(THREAD_COVERS_ROOM);
+  const savedShown = savedOpen && room !== null;
+  // Below 1180px wide the pane covers the room, which then counts as hidden, and leaves nothing of
+  // itself to reach behind it, as a thread covering the room does.
+  const savedCovered = savedShown && coversRoom;
+  // What the pane covers is marked as it is until it shows: its socket counts the tab hidden while
+  // the pane is over it, so it counts as read nowhere yet, though its address is still the page's.
+  const readRoomId = savedCovered ? null : currentRoomId;
   const activity = {
     on: unreadOnly,
-    unread: (rooms ?? NO_ROOMS).filter((r) => markedUnread(r, currentRoomId)).length + badgeUnreadThreads,
+    unread: (rooms ?? NO_ROOMS).filter((r) => markedUnread(r, readRoomId)).length + badgeUnreadThreads,
     onToggle: () => {
       // A page of community settings has no conversations to show, so Activity goes home to them, once
       // unsaved changes let it. Pressed in the drawer, it keeps the drawer open, as it is when
@@ -825,6 +852,25 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
         setUnreadOnly((on) => !on);
         keepDrawer.current = inDrawer;
       });
+    },
+  };
+  // The pane shows only over a room, so a pane asked for from a page it doesn't show on counts as
+  // closed, whose press opens it rather than closing a pane that isn't there.
+  const saved = {
+    on: savedShown,
+    count: saver.saves?.length ?? 0,
+    onToggle: () => {
+      setDrawerOpen(false);
+      if (savedShown) return setSavedOpen(false);
+      saver.load();
+      // A thread open beside the room gives up its place to the pane: its address goes, as one whose
+      // Close is pressed does, so the thread unmounts and its replies reach this person as pushes again.
+      if (!settings && route.page === "room") {
+        if (route.threadId !== undefined) navigate(roomPath(route.roomId));
+        return setSavedOpen(true);
+      }
+      navigate("/");
+      afterNavigating(() => setSavedOpen(true));
     },
   };
   // Cmd+F or Ctrl+F opens the search box, as it opens Slack's: in the room shown, or with the search the
@@ -908,6 +954,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
       workspaceName={workspaceName}
       current={RAIL_PAGES[route.page]}
       activity={activity}
+      saved={saved}
       newRelease={newRelease}
       openReports={openReports}
       onNewDirect={openNewDirect}
@@ -931,6 +978,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
       threadMentions={threadMentions}
       onThreads={route.page === "threads"}
       currentRoomId={currentRoomId}
+      readRoomId={readRoomId}
       unreadOnly={unreadOnly}
       agents={agents}
       agentsOpen={agentsList !== null}
@@ -1070,6 +1118,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
               // As the list has it, or as it starts once the room has gone from the list.
               involvement={rooms?.find((r) => r.id === room.id)?.involvement ?? startingInvolvement(room)}
               newSince={opened.roomId === room.id ? opened.newSince : null}
+              savedCovered={savedCovered}
               askForRoom={askForRoom}
               rooms={rooms ?? NO_ROOMS}
               onOpenDirects={openNewDirect}
@@ -1284,6 +1333,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
             {hang && !hang.open && (
               <RarePage show={({ HangBar }) => <HangBar hang={hang} room={hangRoom} meId={me.id} />} loading={null} onFailed={failed} />
             )}
+            {savedShown && <SavedPanel me={me} rooms={rooms ?? NO_ROOMS} saves={saver.saves} onClose={() => setSavedOpen(false)} onForget={(id) => void saver.forget(id)} />}
           </PageGrid>
         </div>
       </DrawerOpen>
@@ -1296,12 +1346,12 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
           <RoomsContext value={roomCards}>
             <SettingsLayout value={settings}>
               <OpenSearchContext value={openSearch}>
-                <HangsContext value={hangs}>
+              <HangsContext value={hangs}>
                   <ThreadFollowBusContext value={threadFollows}>
                     <BlockingContext value={blocking}>
                       <ReportingContext value={openReport}>
                         <PersonCardProvider me={me} rooms={rooms} onMessage={startDirectWith} onHang={hangWith}>
-                          {layout}
+                          <SavesContext value={saver}>{layout}</SavesContext>
                         </PersonCardProvider>
                       </ReportingContext>
                     </BlockingContext>
