@@ -1,4 +1,5 @@
-import type { DirectoryUser, UserId } from "@ember/protocol";
+import { useState } from "react";
+import { parseNotificationsPause, type DirectoryUser, type UserId } from "@ember/protocol";
 import { PAUSE_CHOICES, pauseEnd } from "@/lib/notifications-pause";
 import { BUTTON } from "./email-settings";
 import { usePauseOf } from "./pause-menu";
@@ -17,6 +18,7 @@ interface Props {
  * they're paused, until when, with Resume notifications.
  */
 export function PauseNotifications(props: Props) {
+  const [error, setError] = useState("");
   const { until, pause } = usePauseOf(props);
   return (
     <section aria-labelledby="pause-notifications-heading" className="flex flex-col gap-4 rounded-[10px] border bg-surface px-[2ch] py-4 max-md:px-3">
@@ -42,6 +44,25 @@ export function PauseNotifications(props: Props) {
           </button>
         ))}
       </div>
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const value = new FormData(event.currentTarget).get("end");
+          const end = new Date(String(value));
+          const result = parseNotificationsPause({ until: Number.isNaN(end.getTime()) ? "" : end.toISOString() }, Date.now());
+          if (typeof result === "string") return setError(result);
+          setError("");
+          void pause(end);
+        }}
+      >
+        <label className="flex flex-col gap-1">
+          Pause until
+          <input type="datetime-local" name="end" required className="rounded-md border bg-surface px-2 py-1" onChange={() => setError("")} />
+        </label>
+        <button type="submit" className={BUTTON}>Pause</button>
+        {error && <p role="alert" className={NOTE}>{error}</p>}
+      </form>
     </section>
   );
 }

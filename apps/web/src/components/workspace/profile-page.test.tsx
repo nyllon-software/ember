@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -686,7 +686,7 @@ describe("Pause notifications on your profile", () => {
   it("offers the rail's choices before Hang sounds, handing you as the directory lists you once one's saved", async () => {
     const { user } = showPage(account, [], CHROME_MAC, { music: true, chimes: true, ring: true });
     await loaded();
-    expect(within(section()).getAllByRole("button").map((button) => button.textContent)).toEqual(["30 minutes", "1 hour", "2 hours", "Until tomorrow"]);
+    expect(within(section()).getAllByRole("button").map((button) => button.textContent)).toEqual(["30 minutes", "1 hour", "2 hours", "Until tomorrow", "Pause"]);
     expect(section().compareDocumentPosition(screen.getByRole("region", { name: "Hang sounds" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 
     const asked = Date.now();
@@ -697,13 +697,31 @@ describe("Pause notifications on your profile", () => {
     expect(Date.parse(end!) - Date.now()).toBeLessThanOrEqual(30 * 60_000);
   });
 
+  it("pauses until a local time and refuses a time in the past", async () => {
+    const { user } = showPage();
+    await loaded();
+    const input = within(section()).getByLabelText("Pause until");
+    const submit = within(section()).getByRole("button", { name: "Pause" });
+    fireEvent.change(input, { target: { value: "2000-01-01T09:00" } });
+    await user.click(submit);
+    expect(within(section()).getByRole("alert")).toHaveTextContent("A pause can't end in the past");
+    expect(endsAsked()).toEqual([]);
+    const end = new Date();
+    end.setDate(end.getDate() + 1);
+    end.setHours(15, 45, 0, 0);
+    const local = new Date(end.getTime() - end.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    fireEvent.change(input, { target: { value: local } });
+    await user.click(submit);
+    await waitFor(() => expect(endsAsked()).toEqual([end.toISOString()]));
+  });
+
   it("says until when they're paused, with Resume notifications first", async () => {
     const until = new Date(Date.now() + 60 * 60_000).toISOString();
     const { showPeople, user } = showPage();
     await loaded();
     showPeople(new Map([[ada.id, listed(until)]]));
     expect(section()).toHaveTextContent(`Paused until ${pauseEndLabel(new Date(until))}.`);
-    expect(within(section()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Resume notifications", "30 minutes", "1 hour", "2 hours", "Until tomorrow"]);
+    expect(within(section()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Resume notifications", "30 minutes", "1 hour", "2 hours", "Until tomorrow", "Pause"]);
 
     await user.click(within(section()).getByRole("button", { name: "Resume notifications" }));
     await waitFor(() => expect(endsAsked()).toEqual([null]));
