@@ -253,6 +253,7 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | **Source code** | MIT license, on GitHub | Closed |
 | **Your own domain** | ✅ such as chat.example.com | — only yourteam.slack.com |
 | **Branding** | Name, logo, tagline, theme, room and navigation icons, and custom CSS | Workspace name and icon |
+| **Custom profile fields** | ✅ administrators define up to 10 for everyone, people answer them on their profile | ✅ on paid plans |
 
 ### Everyday chat
 

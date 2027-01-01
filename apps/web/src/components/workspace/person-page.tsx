@@ -215,6 +215,15 @@ export function PersonPage({ userId, me, onStartDirect, onPersonChanged, reloadP
                       </a>
                     </div>
                   )}
+                  {/* The workspace's fields they answered, asked in the order the profile shows them. */}
+                  {fetched?.fields
+                    ?.filter(({ value }) => value !== "")
+                    .map(({ id, name, value }) => (
+                      <div key={id}>
+                        <div className="text-[0.8em] text-muted-foreground">{name}</div>
+                        <div>{value}</div>
+                      </div>
+                    ))}
                 </div>
                 {person.status === "active" && (
                   <>
