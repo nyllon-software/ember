@@ -301,6 +301,20 @@ export async function answerOutsideAsk(request: Request, env: Env): Promise<Resp
 }
 
 
+/** An MCP client that takes a bearer token can connect without a browser redirect. */
+export async function personalOutside(request: Request, env: Env): Promise<Response> {
+  const credentials = await credentialsOf(request, env);
+  if (!credentials) return refused(null);
+  const body = await jsonBodyOf(request);
+  if (!isObject(body) || typeof body.name !== "string" || !body.name.trim() || body.name.length > 60 ||
+      typeof body.write !== "boolean" || typeof body.private !== "boolean") return problem(422, "Name the token and choose what it can do");
+  const scope = "read" + (body.write ? " write" : "") + (body.private ? " private" : "");
+  const token = "pat_" + newSessionToken();
+  const connections = await workspace(env).personalOutside(credentials, "Personal token · " + body.name.trim(), scope, resourceAt(urlOf(request).origin), await tokenDigest(token, env.SESSION_SECRET));
+  if (connections === "full") return problem(409, OUTSIDE_FULL);
+  return connections && typeof connections !== "string" ? Response.json({ token, connections }, { status: 201, headers: PRIVATE }) : refused(connections);
+}
+
 /** `DELETE /api/users/me/outside/:id`: ends the connection `id` of yours, answering the ones you have left. */
 export async function disconnectOutside(request: Request, env: Env, id: string): Promise<Response> {
   const credentials = await credentialsOf(request, env);

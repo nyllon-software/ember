@@ -940,6 +940,11 @@ export async function answerOutsideAsk(ask: OutsideAsk, allow: boolean, without:
   return (await request<OutsideAnswered>("/api/outside/answers", { method: "POST", body: JSON.stringify({ ask, allow, without, with: ticked } satisfies OutsideAnswer) })).redirectTo;
 }
 
+/** Issues a scoped bearer token. Only this response contains its value. */
+export function createPersonalToken(name: string, write: boolean, privateRooms: boolean) {
+  return request<YourOutsideAi & { token: string }>("/api/users/me/outside", { method: "POST", body: JSON.stringify({ name, write, private: privateRooms }) });
+}
+
 /** Ends the connection `id` of yours, answering the ones you have left. Fails with a 401 ApiError once the session has ended, a 409 while outside AI is off, and a 404 once the connection has ended. */
 export function disconnectOutside(id: string): Promise<YourOutsideAi> {
   return request<YourOutsideAi>(`/api/users/me/outside/${encodeURIComponent(id)}`, { method: "DELETE" });

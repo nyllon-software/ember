@@ -348,7 +348,7 @@ const outsideTokensAt = (next: NextOutsideTokens, now: number): OutsideTokens =>
 const shownConnection = ({ id, clientName, redirectUri, scope, createdAt, usedAt }: StoredOutsideConnection): OutsideConnection => ({
   id,
   name: clientName,
-  comesBackTo: new URL(redirectUri).host,
+  comesBackTo: redirectUri ? new URL(redirectUri).host : "a personal token",
   scopes: outsideScopesOf(scope),
   connectedAt: createdAt,
   usedAt,
@@ -2092,6 +2092,19 @@ export class Workspace extends DurableObject<Env> {
     if (!connection) return null;
     if (connection.usedAt === null || Date.parse(connection.usedAt) <= now - OUTSIDE_USED_EVERY_MS) await this.outside.touch(connection.id, new Date(now).toISOString());
     return { connectionId: connection.id, userId: connection.userId, clientId: connection.clientId, scopes: outsideScopesOf(connection.scope), resource: connection.resource };
+  }
+
+  /** Issue a personal token under the same switch and connection limit as an app. */
+  async personalOutside(credentials: Credentials, name: string, scope: string, resource: string, digest: string): Promise<OutsideConnection[] | "off" | "forbidden" | "full" | null> {
+    return this.oneAtATime(async () => {
+      const person = await this.outsidePerson(credentials);
+      if (!person || typeof person === "string") return person;
+      const now = new Date();
+      const expires = new Date(now.getTime() + 30 * 86_400_000).toISOString();
+      const kept = await this.outside.keepPersonal(sortableId(), person.user.id, name, scope, resource, digest, now.toISOString(), expires, MAX_OUTSIDE_CONNECTIONS);
+      if (!kept) return "full";
+      return (await this.outside.connectionsOf(person.user.id, now.toISOString())).map(shownConnection);
+    });
   }
 
   /** The AI apps connected as the person `userId`, newest first, as their profile lists them, or null when none can be: while outside AI is off for `account`, or for a `guest`. */

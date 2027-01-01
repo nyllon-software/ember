@@ -179,7 +179,7 @@ import {
   showApp,
   signOutOfApp,
 } from "./apps/api";
-import { answerOutsideAsk, changeOutsideAi, changePreviewSites, describeOutsideAsk, disconnectOutside, isOutsideRegistration, outsideAction, outsideConnectPage } from "./outside/api";
+import { answerOutsideAsk, changeOutsideAi, changePreviewSites, describeOutsideAsk, disconnectOutside, isOutsideRegistration, outsideAction, outsideConnectPage, personalOutside } from "./outside/api";
 import { CLIENT_DOCUMENT_PATH } from "./apps/oauth";
 import { agentPage, changeAgent, createAgent, deleteAgent, listAgents, listAvailableAgents, removeAgentAvatar, showAgent, tryAgent } from "./assistant/agents";
 import {
@@ -1950,6 +1950,7 @@ function apiAction(request: Request, env: Env, pathname: string): (() => Respons
   const ownAppSignIn = pathname.match(/^\/api\/users\/me\/apps\/([^/]+)\/sign-in$/);
   if (ownAppSignIn && request.method === "POST") return () => beginOwnAppSignIn(request, env, ownAppSignIn[1]!);
   if (ownAppSignIn && request.method === "DELETE") return () => signOutOfApp(request, env, ownAppSignIn[1]!);
+  if (pathname === "/api/users/me/outside" && request.method === "POST") return () => personalOutside(request, env);
   const outsideConnection = pathname.match(/^\/api\/users\/me\/outside\/([^/]+)$/);
   if (outsideConnection && request.method === "DELETE") return () => disconnectOutside(request, env, outsideConnection[1]!);
   if (pathname === "/api/outside/asks" && request.method === "POST") return () => describeOutsideAsk(request, env);

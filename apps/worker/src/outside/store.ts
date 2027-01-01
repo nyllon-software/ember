@@ -172,6 +172,23 @@ export class OutsideStore {
     return kept.length > 0;
   }
 
+  /** A personal token is a connection with no redirect, exchange or refresh. Disconnect ends it as it does an app's. */
+  async keepPersonal(id: string, userId: UserId, name: string, scope: string, resource: string, digest: string, now: string, expires: string, max: number): Promise<boolean> {
+    const [, , , kept] = await this.db.batch([
+      statement("DELETE FROM outside_connections WHERE user_id = ? AND access_digest IS NULL AND code_expires_at <= ?", userId, now),
+      statement("DELETE FROM outside_connections WHERE user_id = ? AND refresh_expires_at <= ?", userId, now),
+      statement(FORGET_SPENT_OF_FORGOTTEN),
+      statement(
+        `INSERT INTO outside_connections (id, user_id, client_id, client_name, redirect_uri, scope, resource, code_digest, code_challenge, code_expires_at,
+          access_digest, access_expires_at, refresh_expires_at, created_at)
+         SELECT ?1, ?2, ?1, ?3, '', ?4, ?5, 'personal:' || ?1, '', ?6, ?7, ?8, ?8, ?6
+         WHERE (SELECT count(*) FROM outside_connections WHERE user_id = ?2) < ?9 RETURNING id`,
+        id, userId, name, scope, resource, now, digest, expires, max,
+      ),
+    ]);
+    return !!kept?.length;
+  }
+
   /** The connection whose code has the digest `codeDigest`, exchanged or not, or null. */
   async byCode(codeDigest: string): Promise<StoredOutsideConnection | null> {
     const [row] = await this.db.all<ConnectionRow>(`${CONNECTIONS} WHERE c.code_digest = ?`, codeDigest);

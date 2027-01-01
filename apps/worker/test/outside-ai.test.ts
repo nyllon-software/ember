@@ -1279,3 +1279,19 @@ describe("Where a connected AI app reaches", () => {
     expect((await connected(member, { scope: "write private" }, [], ["private"])).tokens.scope).toBe("write private");
   });
 });
+
+it("issues personal tokens once, respects the workspace switch and revokes them on disconnect", async () => {
+  const { member, administrator } = await setUpOn();
+  const create = () => api("/api/users/me/outside", { method: "POST", headers: as(member), body: JSON.stringify({ name: "Desktop", write: false, private: false }) });
+  const response = await create();
+  expect(response.status).toBe(201);
+  expect(response.headers.get("Cache-Control")).toContain("no-store");
+  const { token, connections } = await response.json() as { token: string; connections: { id: string; scopes: string[] }[] };
+  expect(connections[0]?.scopes).toEqual(["read"]);
+  expect(JSON.stringify(await yours(member))).not.toContain(token);
+  expect((await asked(token, "tools/list")).status).toBe(200);
+  expect((await api(`/api/users/me/outside/${connections[0]!.id}`, { method: "DELETE", headers: as(member) })).status).toBe(200);
+  expect((await asked(token, "tools/list")).status).toBe(401);
+  await turn(administrator, false);
+  expect((await create()).status).toBe(409);
+});
