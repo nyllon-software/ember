@@ -259,6 +259,7 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | | Ember | Slack |
 |---|---|---|
 | **Rooms, private rooms and DMs** | ✅ | ✅ |
+| **A DM with yourself** | ✅ a note-to-self space, one per person | ✅ |
 | **Threads** | ✅ with Also send to the room, and a page for the ones you follow | ✅ with Also send to the channel, and a page for the ones you follow |
 | **Mentions, quotes, reactions and edits** | ✅ @channel, @here and @everyone as well, #rooms, and react with any emoji or a few words | ✅ plus custom emoji |
 | **Rich text, code blocks and link previews** | ✅ | ✅ |
