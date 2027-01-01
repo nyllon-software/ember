@@ -11,7 +11,7 @@ import { useAccount, useCamerasAllowed, useHangVideo, useScreensAllowed } from "
 import { useAppBadge } from "@/hooks/use-app-badge";
 import { useReadNotifications } from "@/hooks/use-read-notifications";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
-import { ActivePeople, DirectoryLoaded, PeopleContext, useDirectory, usePauseEnd } from "@/hooks/use-directory";
+import { ActivePeople, DirectoryLoaded, DirectoryReloading, DirectoryStale, GroupsContext, PeopleContext, ReloadDirectory, useDirectory, usePauseEnd } from "@/hooks/use-directory";
 import { RoomsContext, useRoomCards } from "@/hooks/use-rooms";
 import { useHost } from "@/hooks/use-host";
 import { useHang } from "@/hooks/use-hang";
@@ -1291,12 +1291,16 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
   );
   return (
     <PeopleContext value={directory.people}>
-      <DirectoryLoaded value={directory.loaded}>
-        <ActivePeople value={active}>
+      <GroupsContext value={directory.groups}>
+        <DirectoryReloading value={directory.reloading}>
+          <ReloadDirectory value={directory.reload}>
+            <DirectoryStale value={directory.stale}>
+              <DirectoryLoaded value={directory.loaded}>
+                <ActivePeople value={active}>
           <RoomsContext value={roomCards}>
             <SettingsLayout value={settings}>
-              <OpenSearchContext value={openSearch}>
-                <HangsContext value={hangs}>
+                      <OpenSearchContext value={openSearch}>
+                        <HangsContext value={hangs}>
                   <ThreadFollowBusContext value={threadFollows}>
                     <BlockingContext value={blocking}>
                       <ReportingContext value={openReport}>
@@ -1307,11 +1311,15 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
                     </BlockingContext>
                   </ThreadFollowBusContext>
                 </HangsContext>
-              </OpenSearchContext>
-            </SettingsLayout>
+                      </OpenSearchContext>
+                    </SettingsLayout>
           </RoomsContext>
         </ActivePeople>
-      </DirectoryLoaded>
+              </DirectoryLoaded>
+            </DirectoryStale>
+          </ReloadDirectory>
+        </DirectoryReloading>
+      </GroupsContext>
     </PeopleContext>
   );
 }

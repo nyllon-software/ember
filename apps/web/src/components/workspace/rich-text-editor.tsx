@@ -9,7 +9,7 @@ import {
   type LexicalNode,
   type RangeSelection,
 } from "@37signals/lexxy";
-import { MENTION_CONTENT_TYPE, OPENGRAPH_EMBED_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, roomMentionContent } from "@ember/richtext/dom";
+import { GROUP_MENTION_CONTENT_TYPE, MENTION_CONTENT_TYPE, OPENGRAPH_EMBED_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, roomMentionContent } from "@ember/richtext/dom";
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, type Ref } from "react";
 import { roomIconUrl } from "@/components/icons/room-icon";
 import type { RoomCard, Rooms } from "@/hooks/use-rooms";
@@ -766,8 +766,9 @@ export default function RichTextEditor({
     const lexxy = document.createElement("lexxy-editor") as LexxyEditor;
     lexxy.className = "lexxy-content";
     lexxy.setAttribute("rows", String(rows));
-    // Mentions of people and rooms, and link previews, which only the composer adds, but every editor keeps.
-    lexxy.setAttribute("permitted-attachment-types", `${MENTION_CONTENT_TYPE} ${ROOM_MENTION_CONTENT_TYPE} ${OPENGRAPH_EMBED_CONTENT_TYPE}`);
+    // Mentions, of people and of groups, of people and rooms, and link previews, which only the composer adds, but every
+    // editor keeps.
+    lexxy.setAttribute("permitted-attachment-types", `${MENTION_CONTENT_TYPE} ${GROUP_MENTION_CONTENT_TYPE} ${ROOM_MENTION_CONTENT_TYPE} ${OPENGRAPH_EMBED_CONTENT_TYPE}`);
     // Read as the editor connects, without telling anyone it changed.
     if (initialValue) lexxy.setAttribute("value", initialValue);
     lexxy.addEventListener("lexxy:change", (event) => {

@@ -261,6 +261,8 @@ it's yours. Slack's plans are as [slack.com/pricing](https://slack.com/pricing) 
 | **Rooms, private rooms and DMs** | ✅ | ✅ |
 | **Threads** | ✅ with Also send to the room, and a page for the ones you follow | ✅ with Also send to the channel, and a page for the ones you follow |
 | **Mentions, quotes, reactions and edits** | ✅ @channel, @here and @everyone as well, #rooms, and react with any emoji or a few words | ✅ plus custom emoji |
+| **Mentions, quotes, reactions and edits** | ✅ react with any emoji, mention a person or a group | ✅ plus custom emoji |
+| **User groups** | ✅ name a group, mention it, and everyone in it is notified | ✅ |
 | **Rich text, code blocks and link previews** | ✅ | ✅ |
 | **Drafts, scheduled messages, / commands, and audio and video clips** | ✅ | ✅ |
 | **Hangs (Slack's huddles), by voice, camera and shared screen** | ✅ for up to 50 people | ✅ (Free: two people, for up to 30 minutes) |

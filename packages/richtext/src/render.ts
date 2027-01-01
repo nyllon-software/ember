@@ -6,6 +6,7 @@ import {
   attachmentFromNode,
   ATTACHMENT_TAG,
   contentAttachmentPartial,
+  GROUP_MENTION_CONTENT_TYPE,
   MENTION_CONTENT_TYPE,
   MISSING_ATTACHABLE,
   noRooms,
@@ -33,7 +34,7 @@ import {
   sanitizeContentAttribute,
 } from "./content";
 import { BODY, forOneReading, parseReplacement, setInnerHtml, type HtmlParser } from "./markup";
-import { mentionSgid } from "./mentions";
+import { mentionGroupSgid, mentionSgid } from "./mentions";
 import { previewContent, removeSoloUnfurledLinkText } from "./previews";
 import { chomp, htmlEscape, presence, strip } from "./ruby";
 import { ACTION_TEXT, ATTACHMENT_ATTRIBUTES, AUTO_LINK, CONTENT_FILTER, sanitize, sanitizeTags, scrub } from "./sanitize";
@@ -63,7 +64,6 @@ interface Partials {
   roomMention: (room: MentionRoom) => string;
   preview: (embed: OpengraphEmbed) => string;
 }
-
 /** A special mention as a message presents it, which Campfire has no partial for: its plain text. */
 const specialMentionText = (mention: SpecialMention) => `@${mention}`;
 
@@ -104,7 +104,8 @@ const isMarker = (element: Element) => MARKERS.has(element.name);
 export function canonicalize(parse: HtmlParser, body: string, resolve: ResolveMention, rooms = noRooms): string {
   const previews: OpengraphEmbed[] = [];
   const markers: Partials = {
-    mention: (user) => `<${MENTION_MARKER} sgid="${htmlEscape(mentionSgid(user.id))}"></${MENTION_MARKER}>`,
+    mention: ({ id, group }) =>
+      group ? `<${MENTION_MARKER} group="${htmlEscape(id)}"></${MENTION_MARKER}>` : `<${MENTION_MARKER} sgid="${htmlEscape(mentionSgid(id))}"></${MENTION_MARKER}>`,
     specialMention: (mention) => `<${MENTION_MARKER} sgid="${mention}"></${MENTION_MARKER}>`,
     roomMention: (room) => `<${ROOM_MENTION_MARKER} sgid="${htmlEscape(room.id)}"></${ROOM_MENTION_MARKER}>`,
     preview: (embed) => `<${PREVIEW_MARKER} index="${previews.push(embed) - 1}"></${PREVIEW_MARKER}>`,
@@ -114,8 +115,10 @@ export function canonicalize(parse: HtmlParser, body: string, resolve: ResolveMe
   const replacements = new Map<Node, Node[]>();
   for (const node of descendants(content)) {
     if (!isElement(node)) continue;
-    if (node.name === MENTION_MARKER) replacements.set(node, [mentionAttachment(MENTION_CONTENT_TYPE, getAttr(node, "sgid")!)]);
-    else if (node.name === ROOM_MENTION_MARKER) replacements.set(node, [mentionAttachment(ROOM_MENTION_CONTENT_TYPE, getAttr(node, "sgid")!)]);
+    if (node.name === MENTION_MARKER) {
+      const groupId = getAttr(node, "group");
+      replacements.set(node, [groupId ? groupMentionAttachment(groupId) : mentionAttachment(MENTION_CONTENT_TYPE, getAttr(node, "sgid")!)]);
+    } else if (node.name === ROOM_MENTION_MARKER) replacements.set(node, [mentionAttachment(ROOM_MENTION_CONTENT_TYPE, getAttr(node, "sgid")!)]);
     else if (node.name === PREVIEW_MARKER) replacements.set(node, [previewAttachment(previews[Number(getAttr(node, "index"))]!)]);
     else if (node.name === "img") replacements.set(node, []);
     else removeAttr(node, "class");
@@ -138,6 +141,14 @@ function mentionAttachment(contentType: string, sgid: string): Element {
   return createElement(ATTACHMENT_TAG, [
     { name: "content-type", value: contentType },
     { name: "sgid", value: sgid },
+  ]);
+}
+
+/** The stored form of a group's mention, which renders the group as the directory lists it now. */
+function groupMentionAttachment(groupId: string): Element {
+  return createElement(ATTACHMENT_TAG, [
+    { name: "content-type", value: GROUP_MENTION_CONTENT_TYPE },
+    { name: "sgid", value: mentionGroupSgid(groupId) },
   ]);
 }
 
@@ -329,7 +340,12 @@ function withFullAttributes(node: Element, attachable: Attachable): Element {
   const attrs = [];
   const mention = attachable.kind === "mention" || attachable.kind === "special-mention";
   for (const name of ATTACHMENT_ATTRIBUTES) {
-    const value = name === "content-type" && mention ? MENTION_CONTENT_TYPE : getAttr(node, name);
+    const value =
+      name === "content-type" && mention
+        ? attachable.kind === "mention" && attachable.user.group
+          ? GROUP_MENTION_CONTENT_TYPE
+          : MENTION_CONTENT_TYPE
+        : getAttr(node, name);
     if (value !== undefined) attrs.push({ name, value });
   }
   // Rails makes no node of no attributes, then calls #node on the nil

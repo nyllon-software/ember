@@ -21,7 +21,7 @@ import { Bell, BellOff, ChatPlusIn, Copy, Download, Edit, Emoji, MessageText, Mo
 import { PageLink } from "@/components/page-link";
 import { ShareButton } from "@/components/share-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { mentionedPerson, PeopleContext, useNameOf } from "@/hooks/use-directory";
+import { mentionedPerson, PeopleContext, useNameOf, useNameOfGroup } from "@/hooks/use-directory";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { RoomsContext } from "@/hooks/use-rooms";
 import { permalinkOf } from "@/hooks/use-route";
@@ -705,11 +705,12 @@ function QuoteButton({ message, nodes, onQuote, onClick, ...props }: QuoteButton
   const people = useContext(PeopleContext);
   const rooms = useContext(RoomsContext);
   const nameOf = useNameOf();
+  const nameOfGroup = useNameOfGroup();
   const quote = (event: MouseEvent<HTMLButtonElement>) => {
     onClick?.(event);
     const link = new URL(permalinkOf(message), document.baseURI).href;
     const mentioned = (userId: string) => mentionedPerson(people, message.mentions, userId)?.name ?? UNKNOWN_PERSON;
-    onQuote(replyQuote(nodes, nameOf(message.creator), link, mentioned, (roomId) => rooms?.get(roomId)));
+    onQuote(replyQuote(nodes, nameOf(message.creator), link, mentioned, (groupId) => nameOfGroup(groupId) ?? UNKNOWN_PERSON, (roomId) => rooms?.get(roomId)));
   };
   return <button type="button" onClick={quote} {...props} />;
 }

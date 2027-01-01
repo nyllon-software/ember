@@ -45,8 +45,8 @@ import {
   prepareBody,
   roomIdsIn,
   specialMentionsAsText,
-  userIdFromSgid,
-  userIdsIn,
+  mentionGroupSgid, mentionSgid, parseHtml, mentionedIdsIn,
+  type MentionUser,
   type MentionRoom,
   type PreparedBody,
   type ResolveRoom,
@@ -1957,21 +1957,31 @@ export class ChatRoom extends DurableObject<Env> {
    * blocked words, or why the room can't keep it.
    */
   private async readBody(markup: string): Promise<{ body: PreparedBody; written: string } | string> {
-    const ids = userIdsIn(markup);
+    const { userIds: ids, groupIds } = mentionedIdsIn(parseHtml, markup);
     const roomIds = roomIdsIn(markup).filter(isRoomId);
-    const [mentioned, mentionedRooms] = await Promise.all([
+    const [mentioned, mentionedRooms, groups] = await Promise.all([
       ids.length === 0 ? [] : workspace(this.env).mentionedPeople(ids),
       roomIds.length === 0 ? [] : workspace(this.env).mentionedRooms(roomIds),
+      groupIds.length === 0 ? [] : workspace(this.env).mentionedGroups(groupIds),
     ]);
-    const people = new Map<UserId, User>(mentioned.map((person) => [person.id, person]));
+    const people = new Map<string, MentionUser>(mentioned.map((person) => [mentionSgid(person.id), person]));
+    for (const { id, name } of groups) people.set(mentionGroupSgid(id), { id, name, group: true });
     const rooms = new Map<RoomId, MentionRoom>(mentionedRooms.map((room) => [room.id, room]));
-    const named = (sgid: string) => people.get(userIdFromSgid(sgid) ?? "");
+    const named = (sgid: string) => people.get(sgid);
     const roomNamed = (sgid: string) => rooms.get(sgid);
     const body = prepareBody(markup, named, roomNamed);
     if (body === null) return UNREADABLE;
     if (body.blank) return EMPTY;
+    const membersOf = new Map(groups.map((group) => [group.id, group.members]));
+    const mentions: User[] = [];
+    const seen = new Set<string>();
+    for (const mentioned of body.mentions) {
+      for (const member of mentioned.group ? (membersOf.get(mentioned.id) ?? []) : [mentioned]) {
+        if (!seen.has(member.id)) (seen.add(member.id), mentions.push(member));
+      }
+    }
     if (isMessageTooLong(body.plainText)) return MESSAGE_TOO_LONG;
-    return { body, written: writtenText(body, named, roomNamed, rooms.size > 0) };
+    return { body: { ...body, mentions }, written: writtenText(body, named, roomNamed, rooms.size > 0) };
   }
 
   /**

@@ -1,7 +1,7 @@
 // What the Worker's entry point and the browser's both export: everything that doesn't parse.
 
 export {
-  cardAddress,
+  cardAddress, GROUP_MENTION_CONTENT_TYPE,
   MENTION_CONTENT_TYPE,
   OPENGRAPH_EMBED_CONTENT_TYPE,
   ROOM_MENTION_CONTENT_TYPE,
@@ -17,7 +17,7 @@ export { hasLinkable, linkedUrls } from "./autolink";
 export { bodyFromPlainText, type PreparedBody } from "./body";
 export {
   displayMarkup,
-  type DisplayElement,
+  type DisplayElement, type DisplayGroupMention,
   type DisplayMention,
   type DisplayNode,
   type DisplayPreview,
@@ -28,13 +28,13 @@ export {
 export { isAllEmoji } from "./emoji";
 export { MAX_ATTRIBUTES, MAX_REOPENED_ELEMENTS, MAX_TREE_DEPTH, ParseLimitError } from "./markup";
 export {
-  mentionContent,
+  groupIdFromSgid, groupPromptItem, mentionContent, mentionGroupContent, mentionGroupSgid,
   mentionPromptItem,
   mentionSgid,
   SPECIAL_MENTION_DESCRIPTIONS,
   specialMentionContent,
   specialMentionPromptItem,
-  userIdFromSgid,
+  userIdFromSgid, userIdsIn, groupIdsIn, mentionedIdsIn,
   type MentionCard,
   type Mentions,
 } from "./mentions";

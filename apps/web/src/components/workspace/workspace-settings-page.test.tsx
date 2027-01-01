@@ -315,6 +315,8 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
         const { site } = JSON.parse(String(init?.body)) as MemberfulKeysChange;
         return Response.json({ memberfulSite: site, memberfulWebhooks: true, memberfulKeys: "saved", memberfulSiteKept: settings.memberfulSiteKept } satisfies MemberfulSaved);
       }
+      case "GET /api/user_groups":
+        return Response.json({ groups: [] });
       case "PUT /api/account/huddles":
         // The relay's TURN key is the account's, so it's kept through a change of app.
         hangs = { appId: (JSON.parse(String(init?.body)) as HangsSetup).appId, relayKeyId: hangs?.relayKeyId ?? null };

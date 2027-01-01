@@ -10,7 +10,7 @@ import { createText, detach, getAttr, replaceEach, setAttr, textContent, type El
 import {
   isRoomMention,
   noRooms,
-  OPENGRAPH_EMBED_CONTENT_TYPE,
+  GROUP_MENTION_CONTENT_TYPE, OPENGRAPH_EMBED_CONTENT_TYPE,
   opengraphEmbedFromNode,
   specialMentionOf,
   type MentionUser,
@@ -36,6 +36,23 @@ export function mentionSgid(userId: string): string {
 /** The id of the user an sgid names, if it names one. */
 export function userIdFromSgid(sgid: string): string | undefined {
   return USER_ID.test(sgid) ? sgid : undefined;
+}
+
+/**
+ * The prefix that marks an sgid as naming a user group, which none of a person's ids can: theirs are
+ * exactly 16 characters, where this adds a word and a hyphen to the group's.
+ */
+const GROUP_SGID_PREFIX = "group-";
+const GROUP_ID = /^[0-9a-z]{16}$/;
+
+/** The sgid that names a user group in a mention. */
+export function mentionGroupSgid(groupId: string): string {
+  return `${GROUP_SGID_PREFIX}${groupId}`;
+}
+
+/** The id of the user group an sgid names, if it names one. */
+export function groupIdFromSgid(sgid: string): string | undefined {
+  return sgid.startsWith(GROUP_SGID_PREFIX) && GROUP_ID.test(sgid.slice(GROUP_SGID_PREFIX.length)) ? sgid.slice(GROUP_SGID_PREFIX.length) : undefined;
 }
 
 /** Someone as a mention shows them, by their avatar too. */
@@ -111,6 +128,30 @@ export function specialMentionPromptItem(mention: SpecialMention): string {
 }
 
 /**
+ * A user group as a mention shows it, as the editor keeps and the prompt's item writes one: its name in
+ * place of the avatar and name a person's shows, since a group has no face of its own.
+ */
+export function mentionGroupContent(group: MentionUser): string {
+  return `<span class="mention" sgid="${htmlEscape(mentionGroupSgid(group.id))}">${htmlEscape(group.name)}</span>`;
+}
+
+/**
+ * A user group as Lexxy's mentions prompt offers it, after the people: by its name, with a badge saying
+ * how many it stands for, and the mention picking it writes, whose content type and sgid name it a
+ * group's, so what's sent says a group was mentioned, not a person.
+ */
+export function groupPromptItem(group: MentionUser, members: number): string {
+  const name = htmlEscape(group.name);
+  const sgid = htmlEscape(mentionGroupSgid(group.id));
+  const badge = ` <span class="autocompletable__badge">${members} ${members === 1 ? "member" : "members"}</span>`;
+  return `<lexxy-prompt-item search="${name}" sgid="${sgid}">
+  <template type="menu"><span class="autocomplete__item"><span class="autocompletable__name">${name}</span>${badge}</span></template>
+  <template type="editor" content-type="${GROUP_MENTION_CONTENT_TYPE}" sgid="${sgid}">${mentionGroupContent(group)}</template>
+</lexxy-prompt-item>
+`;
+}
+
+/**
  * The markup the editor opens with for a body Ember stored: each mention given the content Lexxy shows
  * it by, since Lexxy drops an attachment without content. A mention of someone `card` doesn't know goes,
  * but a room mention stays, as a private room where `room` doesn't know the room, since the room is
@@ -118,7 +159,14 @@ export function specialMentionPromptItem(mention: SpecialMention): string {
  * one the page is served from, so that the editor no more loads an image from this Ember than the
  * message does.
  */
-export function editableBody(parse: HtmlParser, stored: string, card: (userId: string) => MentionCard | undefined, host: string, room: ResolveRoom = noRooms): string {
+export function editableBody(
+  parse: HtmlParser,
+  stored: string,
+  card: (userId: string) => MentionCard | undefined,
+  host: string,
+  room: ResolveRoom = noRooms,
+  groupCard?: (groupId: string) => MentionUser | undefined,
+): string {
   if (isPlainParagraph(stored)) return stored;
   const content = parse(stored, BODY);
   for (const attachment of attachmentNodes(content)) {
@@ -128,8 +176,15 @@ export function editableBody(parse: HtmlParser, stored: string, card: (userId: s
       continue;
     }
     const sgid = getAttr(attachment, "sgid") ?? "";
+    const groupId = groupIdFromSgid(sgid);
     if (isRoomMention(attachment)) {
       setAttr(attachment, "content", roomMentionContent(room(sgid)));
+      continue;
+    }
+    if (groupId !== undefined) {
+      const group = groupCard?.(groupId);
+      if (group) setAttr(attachment, "content", mentionGroupContent(group));
+      else detach(attachment);
       continue;
     }
     const special = specialMentionOf(sgid);
@@ -161,18 +216,22 @@ export function specialMentionsAsText(parse: HtmlParser, stored: string, refused
 
 /**
  * Whom markup the editor wrote mentions, once each, in order, named as their mentions show them: by the
- * text of each one's content, as the people search wrote it (`mentionContent`). Throws `ParseLimitError`
- * past the parser's limits.
+ * text of each one's content, as the people search wrote it (`mentionContent`, `mentionGroupContent`).
+ * A group's mention carries its `group` mark, so what the client says of what's written can tell one,
+ * until the room says whom it stood for. Throws `ParseLimitError` past the parser's limits.
  */
 export function writtenMentions(parse: HtmlParser, markup: string): MentionUser[] {
   if (isPlainParagraph(markup)) return [];
-  const people = new Map<string, MentionUser>();
+  const named = new Map<string, MentionUser>();
   for (const attachment of attachmentNodes(parse(markup, BODY))) {
-    const id = isRoomMention(attachment) ? undefined : userIdFromSgid(getAttr(attachment, "sgid") ?? "");
-    if (id === undefined || people.has(id)) continue;
-    people.set(id, { id, name: textContent(parse(getAttr(attachment, "content") ?? "", BODY)).trim() });
+    const sgid = isRoomMention(attachment) ? "" : getAttr(attachment, "sgid") ?? "";
+    const groupId = groupIdFromSgid(sgid);
+    const id = groupId ?? userIdFromSgid(sgid);
+    if (id === undefined || named.has(id)) continue;
+    const name = textContent(parse(getAttr(attachment, "content") ?? "", BODY)).trim();
+    named.set(id, groupId !== undefined ? { id, name, group: true } : { id, name });
   }
-  return [...people.values()];
+  return [...named.values()];
 }
 
 /** Campfire's `avatar_tag` (users/avatars_helper.rb), without its link: an image screen readers skip. */
@@ -193,6 +252,14 @@ export interface Mentions {
  * read as parsed, character references and all. Markup past the parser's limits is skipped, since
  * `prepareBody` refuses it anyway.
  */
+export function groupIdsIn(parse: HtmlParser, markup: string): string[] {
+  return sgidsIn(parse, markup, (node) => !isRoomMention(node)).flatMap((id) => groupIdFromSgid(id) ?? []);
+}
+
+export function mentionedIdsIn(parse: HtmlParser, markup: string) {
+  return { userIds: userIdsIn(parse, markup), groupIds: groupIdsIn(parse, markup) };
+}
+
 export function userIdsIn(parse: HtmlParser, markup: string): string[] {
   return mentionsIn(parse, markup).userIds;
 }

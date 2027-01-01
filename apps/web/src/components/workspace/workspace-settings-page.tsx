@@ -65,6 +65,7 @@ import { CHANGES_SAVED, PageHeading, Panel, SECTION_HEADING, SettingsPage, TITLE
 import { SsoSetup } from "./sso-setup";
 import { TurnstileSettings } from "./turnstile-settings";
 import { TurnstileSetup } from "./turnstile-setup";
+import { UserGroups } from "./user-groups-settings";
 import { HowPeopleJoin, WaysToJoin } from "./ways-to-join";
 
 /** The settings Room order and permissions' switches keep to administrators. */
@@ -140,6 +141,8 @@ interface Props {
  *   sets up, Invite by email, and whether Cloudflare Turnstile checks who joins,
  *   or for members, the links that let people in, then the administrators and members, whom
  *   administrators can make administrators or members and remove.
+ * - User groups: for administrators, the groups of people a mention stands for, which they name, fill
+ *   and delete.
  * - Domain settings: for administrators, the custom domain Ember answers at.
  * - Email: for administrators, how Ember sends email (Resend or Cloudflare Email Service), its From
  *   address, sending a test email, and stopping email.
@@ -752,6 +755,17 @@ export function WorkspaceSettingsPage({
             />
           </div>
         )}
+      </Panel>
+      <Panel id="user-groups-settings" hidden={section !== "user-groups-settings"} aria-labelledby="user-groups-settings-heading" className="flex flex-col gap-6">
+        <PageHeading id="user-groups-settings-heading" title="User groups" className={SECTION_HEADING}>
+          Name groups of people a mention stands for.
+        </PageHeading>
+        {settings &&
+          (settings.canAdminister ? (
+            <UserGroups onSaved={() => flash("notice", CHANGES_SAVED)} reloadDirectory={listPeople} onFailed={onFailed} />
+          ) : (
+            <p className="text-muted-foreground">Community admins manage user groups.</p>
+          ))}
       </Panel>
       <Panel id="domain-settings" hidden={section !== "domain-settings"} aria-labelledby="domain-settings-heading" className="flex flex-col gap-6">
         <PageHeading id="domain-settings-heading" title="Domain settings" className={SECTION_HEADING}>

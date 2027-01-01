@@ -143,7 +143,7 @@ describe("Chat bots page", () => {
       "General",
       "Rooms and permissions",
       "Membership",
-      "Domain settings",
+      "User groups", "Domain settings",
       "Email",
       "Chat bots",
       "AI assistant",
@@ -152,6 +152,21 @@ describe("Chat bots page", () => {
     ]);
     rerender(<SettingsNavigation section="community-settings" administrator={false} />);
     expect(screen.queryByRole("link", { name: "Chat bots" })).not.toBeInTheDocument();
+  });
+});
+
+describe("User groups", () => {
+  it("links administrators to User groups, after Membership, under the community, and members not at all", () => {
+    const { rerender } = render(<SettingsNavigation section="user-groups-settings" administrator />);
+    const groups = screen.getByRole("link", { name: "User groups" });
+    expect(groups).toHaveAttribute("href", "/account/edit#user-groups-settings");
+    expect(groups.querySelector("svg")).toHaveClass("iconoir-community");
+    expect(groups.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    expect(links()[3]).toBe(groups);
+    expect(current()).toBe(groups);
+    expect(workspaceSectionOf("#user-groups-settings")).toBe("user-groups-settings");
+    rerender(<SettingsNavigation section="community-settings" administrator={false} />);
+    expect(screen.queryByRole("link", { name: "User groups" })).not.toBeInTheDocument();
   });
 });
 
@@ -197,12 +212,12 @@ describe("Custom CSS", () => {
 });
 
 describe("Custom domain", () => {
-  it("links administrators to Domain settings, after Membership, and members not at all", () => {
+  it("links administrators to Domain settings, after User groups, and members not at all", () => {
     const { rerender } = render(<SettingsNavigation section="domain-settings" administrator />);
     const domain = screen.getByRole("link", { name: "Domain settings" });
     expect(domain).toHaveAttribute("href", "/account/edit#domain-settings");
     expect(domain.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-    expect(links()[3]).toBe(domain);
+    expect(links()[4]).toBe(domain);
     expect(current()).toBe(domain);
     rerender(<SettingsNavigation section="community-settings" administrator={false} />);
     expect(screen.queryByRole("link", { name: "Domain settings" })).not.toBeInTheDocument();

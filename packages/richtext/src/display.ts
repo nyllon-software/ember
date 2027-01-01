@@ -3,7 +3,7 @@
 // app builds the page from rather than from markup.
 
 import {
-  ATTACHMENT_TAG,
+  ATTACHMENT_TAG, GROUP_MENTION_CONTENT_TYPE,
   isTwitterAvatar,
   MENTION_CONTENT_TYPE,
   MISSING_ATTACHABLE,
@@ -16,7 +16,7 @@ import {
 import { autoLink } from "./autolink";
 import { sanitizeContentAttribute } from "./content";
 import { BODY, type HtmlParser } from "./markup";
-import { userIdFromSgid } from "./mentions";
+import { groupIdFromSgid, userIdFromSgid } from "./mentions";
 import { removeSoloUnfurledLinkText } from "./previews";
 import { roomMentionContent } from "./room-mentions";
 import { truncate } from "./ruby";
@@ -25,10 +25,10 @@ import { toHtml } from "./serialize";
 import { append, createElement, createFragment, createText, getAttr, isHtmlElement, type Element, type Fragment, type Node } from "./tree";
 
 /**
- * A message as it shows: text, the elements it's formatted with, the people it mentions, its special
+ * A message shows: text, the elements it's formatted with, the people and groups it mentions, its special
  * mentions, the rooms it mentions, and its link previews.
  */
-export type DisplayNode = DisplayText | DisplayElement | DisplayMention | DisplaySpecialMention | DisplayRoomMention | DisplayPreview;
+export type DisplayNode = DisplayText | DisplayElement | DisplayMention | DisplayGroupMention | DisplaySpecialMention | DisplayRoomMention | DisplayPreview;
 
 export interface DisplayText {
   kind: "text";
@@ -61,6 +61,12 @@ export interface DisplayRoomMention {
   roomId: string;
 }
 
+/** A mention of a user group, which shows as the directory lists the group now. */
+export interface DisplayGroupMention {
+  kind: "group-mention";
+  groupId: string;
+}
+
 /**
  * A link preview, as Campfire's `_opengraph_embed` partial shows one, its text linked as the rest
  * of a message is.
@@ -89,8 +95,9 @@ const DISPLAYED: SafeList = {
 const isAttachment = (element: Element, contentType: string) => element.name === ATTACHMENT_TAG && getAttr(element, "content-type") === contentType;
 const isMention = (element: Element) => isAttachment(element, MENTION_CONTENT_TYPE);
 const isRoomMention = (element: Element) => isAttachment(element, ROOM_MENTION_CONTENT_TYPE);
+const isGroupMention = (element: Element) => isAttachment(element, GROUP_MENTION_CONTENT_TYPE);
 const isPreview = (element: Element) => isAttachment(element, OPENGRAPH_EMBED_CONTENT_TYPE);
-const isKept = (element: Element) => isMention(element) || isRoomMention(element) || isPreview(element);
+const isKept = (element: Element) => isMention(element) || isGroupMention(element) || isRoomMention(element) || isPreview(element);
 
 /**
  * A stored body as it shows: only what a message can show, which is all a stored body holds unless
@@ -123,6 +130,10 @@ function linked(parse: HtmlParser, html: string, host: string, parsed?: Fragment
     if (node.kind === "comment" || !isHtmlElement(node)) return [];
     if (isMention(node)) return [displayedMention(getAttr(node, "sgid") ?? "")];
     if (isRoomMention(node)) return [displayedRoomMention(getAttr(node, "sgid") ?? "")];
+    if (isGroupMention(node)) {
+      const groupId = groupIdFromSgid(getAttr(node, "sgid") ?? "");
+      return [groupId === undefined ? { kind: "text", value: MISSING_ATTACHABLE } : { kind: "group-mention", groupId }];
+    }
     if (isPreview(node)) return [displayedPreview(parse, node, host)];
     const children = node.children.flatMap(displayed);
     if (!DISPLAYED.tags.has(node.name)) return children;
@@ -174,7 +185,7 @@ function displayedPreview(parse: HtmlParser, attachment: Element, host: string):
  * unless it's given shows a private room: it notifies nobody, as a mention of someone would again, and
  * whoever reads the reply sees the room as they can, so that it names a private room to nobody outside it.
  */
-export function displayMarkup(nodes: DisplayNode[], mention: MentionText<DisplayMention>, roomContent: MentionText<DisplayRoomMention> = privateRoomContent): string {
+export function displayMarkup(nodes: DisplayNode[], mention: MentionText<DisplayMention | DisplayGroupMention>, roomContent: MentionText<DisplayRoomMention> = privateRoomContent): string {
   return toHtml(createFragment(nodes.flatMap((node) => treeOf(node, mention, roomContent))), { escapeAttributeBrackets: true });
 }
 
@@ -183,9 +194,9 @@ type MentionText<T extends DisplayNode> = (node: T) => string;
 
 const privateRoomContent = () => roomMentionContent(undefined);
 
-function treeOf(node: DisplayNode, mention: MentionText<DisplayMention>, roomContent: MentionText<DisplayRoomMention>): Node[] {
+function treeOf(node: DisplayNode, mention: MentionText<DisplayMention | DisplayGroupMention>, roomContent: MentionText<DisplayRoomMention>): Node[] {
   if (node.kind === "text") return [createText(node.value)];
-  if (node.kind === "mention") return [createText(mention(node))];
+  if (node.kind === "mention" || node.kind === "group-mention") return [createText(mention(node))];
   if (node.kind === "special-mention") return [createText(`@${node.mention}`)];
   if (node.kind === "room-mention") return [roomMentionAttachment(node.roomId, roomContent(node))];
   if (node.kind === "preview") return [];

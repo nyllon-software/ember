@@ -7,7 +7,7 @@ import { attachmentNodes, contentToPlainText, loadContent } from "./content";
 import { displayBody } from "./display";
 import { forOneReading, ParseLimitError, type HtmlParser } from "./markup";
 import {
-  editableBody,
+  editableBody, groupIdsIn, groupIdFromSgid,
   mentionedUsers,
   mentionsIn,
   roomIdsIn,
@@ -36,7 +36,11 @@ export interface PreparedBody {
   html: string;
   /** Action Text's plain text of it: for search, notifications and emoji-only bodies. */
   plainText: string;
-  /** The users it mentions, once each, in order, named as `resolve` named them. */
+  /**
+   * The people and groups it mentions, once each, in order, named as `resolve` named them. A group's
+   * mention carries its `group` mark until the room says whom it stood for, which is whom a message's
+   * mentions list keeps.
+   */
   mentions: MentionUser[];
   /** The special mentions it makes, once each, in order. */
   specialMentions: SpecialMention[];
@@ -63,7 +67,7 @@ export function plainText(parse: HtmlParser, markup: string, resolve: ResolveMen
 export function writtenBody(parse: HtmlParser, markup: string): { plainText: string; mentions: MentionUser[] } {
   const mentions = writtenMentions(parse, markup);
   const rooms = writtenRooms(parse, markup);
-  const named = (sgid: string) => mentions.find((person) => person.id === userIdFromSgid(sgid));
+  const named = (sgid: string) => mentions.find((person) => person.id === (userIdFromSgid(sgid) ?? groupIdFromSgid(sgid)));
   try {
     return { plainText: plainText(parse, markup, named, (sgid) => rooms.find((room) => room.id === sgid)), mentions };
   } catch (error) {
@@ -100,7 +104,7 @@ export function prepareParsedBody(parse: HtmlParser, markup: string, resolve: Re
     const html = canonicalize(parse, markup, resolve, rooms);
     const content = loadContent(parse, html);
     const attachments = attachmentNodes(content);
-    const mentions = usersAttached(attachments, resolve).map(({ id, name }) => ({ id, name }));
+    const mentions = usersAttached(attachments, resolve).map(({ id, name, group }) => (group ? { id, name, group } : { id, name }));
     const text = contentToPlainText(parse, content, resolve, rooms);
     return { html, plainText: text, mentions, specialMentions: specialMentionsAttached(attachments), blank: isBlank(text) && attachments.length === 0 };
   } catch (error) {
@@ -131,8 +135,11 @@ export function withParser(parse: HtmlParser) {
     userIdsIn: (markup: string) => userIdsIn(parse, markup),
     mentionsIn: (markup: string) => mentionsIn(parse, markup),
     roomIdsIn: (markup: string) => roomIdsIn(parse, markup),
+    groupIdsIn: (markup: string) => groupIdsIn(parse, markup),
     writtenBody: (markup: string) => writtenBody(parse, markup),
-    editableBody: (stored: string, card: (userId: string) => MentionCard | undefined, host: string, room?: ResolveRoom) => editableBody(parse, stored, card, host, room),
+    writtenMentions: (markup: string) => writtenMentions(parse, markup),
+    editableBody: (stored: string, card: (userId: string) => MentionCard | undefined, host: string, room?: ResolveRoom, groupCard?: (groupId: string) => MentionUser | undefined) =>
+      editableBody(parse, stored, card, host, room, groupCard),
     specialMentionsAsText: (stored: string, refused: readonly SpecialMention[]) => specialMentionsAsText(parse, stored, refused),
     autoLink: (html: string) => autoLink(parse, html),
     displayBody: (html: string, plainText: string, host: string) => displayBody(parse, html, plainText, host),

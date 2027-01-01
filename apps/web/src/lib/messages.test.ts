@@ -181,12 +181,12 @@ describe("Quote a message", () => {
     return attachment.outerHTML;
   }
 
-  const quote = (body: string, plainText: string) => replyQuote(displayBody(body, plainText, ""), "Ada", LINK, () => "Grace", () => undefined);
+  const quote = (body: string, plainText: string) => replyQuote(displayBody(body, plainText, ""), "Ada", LINK, () => "Grace", () => "Grace", () => undefined);
 
   it("quotes what the message shows, then cites its author with a link to it, leaving a line to write on", () => {
     const nodes = displayBody(`<p>Third time's a charm, <action-text-attachment ${MENTION}></action-text-attachment> &amp; https://example.com</p>`, "", "");
     const names: Record<string, string> = { "0123456789abcdef": "Grace <3" };
-    expect(replyQuote(nodes, "Ada & co", "https://ember.test/rooms/general/@m%201", (userId) => names[userId]!, () => undefined)).toBe(
+    expect(replyQuote(nodes, "Ada & co", "https://ember.test/rooms/general/@m%201", (userId) => names[userId]!, () => "Design", () => undefined)).toBe(
       "<blockquote><p>Third time's a charm, Grace &lt;3 &amp; " +
         '<a href="https://example.com">https://example.com</a></p></blockquote>' +
         '<cite>Ada &amp; co <a href="https://ember.test/rooms/general/@m%201">#</a></cite><p><br></p>',
@@ -196,7 +196,7 @@ describe("Quote a message", () => {
   it("keeps each room it mentions, as the quoting reader sees it or as a private room, where no link preview stands in for it", () => {
     const room = (roomId: string) => `<action-text-attachment content-type="${ROOM_MENTION_CONTENT_TYPE}" sgid="${roomId}"></action-text-attachment>`;
     const rooms: Record<string, MentionRoom> = { r1: { id: "r1", name: "R&D" } };
-    const quoted = (body: string) => replyQuote(displayBody(body, "", ""), "Ada", LINK, () => "Grace", (roomId) => rooms[roomId]);
+    const quoted = (body: string) => replyQuote(displayBody(body, "", ""), "Ada", LINK, () => "Grace", () => "Design", (roomId) => rooms[roomId]);
     /** The quote with each mention in it as a #, and the mentions, each by its sgid and content. */
     const read = (quote: string) => [
       quote.replaceAll(/<action-text-attachment [^>]+><\/action-text-attachment>/g, "#"),
@@ -226,5 +226,11 @@ describe("Quote a message", () => {
     expect(quote(solo, "https://basecamp.com")).toBe(`<blockquote>https://basecamp.com/</blockquote>${CITE}`);
     expect(quote(preview({ filename: "Free cookies", description: "At www.example.com" }), "")).toBe(`<blockquote>http://www.example.com/</blockquote>${CITE}`);
     expect(quote(preview({ filename: "Unlinked" }), "")).toBe(`<blockquote></blockquote>${CITE}`);
+  });
+
+  it("counts a group's mention as text, quoting it rather than the link its preview alone would give", () => {
+    const GROUP_MENTION = 'content-type="application/vnd.campfire.group-mention" sgid="group-0123456789abcdef"';
+    const nodes = displayBody(`<p><action-text-attachment ${GROUP_MENTION}></action-text-attachment></p>${preview({ href: "https://basecamp.com/", filename: "Basecamp" })}`, "@Design https://basecamp.com", "");
+    expect(replyQuote(nodes, "Ada", LINK, () => "Grace", () => "Design", () => undefined)).toBe(`<blockquote><p>Design</p></blockquote>${CITE}`);
   });
 });

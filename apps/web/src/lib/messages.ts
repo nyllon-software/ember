@@ -1,4 +1,4 @@
-import type { EphemeralMessage, Message, RoomId, UserId } from "@ember/protocol";
+import type { GroupId, EphemeralMessage, Message, RoomId, UserId } from "@ember/protocol";
 import { displayMarkup, roomMentionContent, type DisplayElement, type DisplayNode, type DisplayPreview, type MentionRoom } from "@ember/richtext/dom";
 import { isPending } from "./room-state";
 
@@ -163,7 +163,7 @@ export const newestWrittenBy = <T extends Message>(messages: T[], userId: UserId
  * or as a private room where it finds none, as the edit box shows it, so the reply names a private room
  * only to those in it.
  */
-export function replyQuote(nodes: DisplayNode[], author: string, link: string, nameOf: (userId: UserId) => string, roomOf: (roomId: RoomId) => MentionRoom | undefined): string {
+export function replyQuote(nodes: DisplayNode[], author: string, link: string, nameOf: (userId: UserId) => string, nameOfGroup: (groupId: GroupId) => string, roomOf: (roomId: RoomId) => MentionRoom | undefined): string {
   const linkToOriginal: DisplayNode = { kind: "element", name: "a", attrs: { href: link }, children: [{ kind: "text", value: "#" }] };
   const quote: DisplayNode[] = [
     { kind: "element", name: "blockquote", attrs: {}, children: quoted(nodes) },
@@ -172,7 +172,7 @@ export function replyQuote(nodes: DisplayNode[], author: string, link: string, n
   ];
   return displayMarkup(
     quote,
-    ({ userId }) => nameOf(userId),
+    (node) => ("groupId" in node ? nameOfGroup(node.groupId) : nameOf(node.userId)),
     ({ roomId }) => roomMentionContent(roomOf(roomId)),
   );
 }
@@ -201,7 +201,7 @@ function quoted(nodes: DisplayNode[]): DisplayNode[] {
 const hasText = (nodes: DisplayNode[]): boolean =>
   nodes.some(
     (node) =>
-      node.kind === "mention" ||
+      node.kind === "mention" || node.kind === "group-mention" ||
       node.kind === "special-mention" ||
       node.kind === "room-mention" ||
       (node.kind === "text" ? node.value.trim() !== "" : node.kind === "element" && hasText(node.children)),
