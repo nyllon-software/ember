@@ -30,9 +30,9 @@ const encoder = new TextEncoder();
  * sent: a push can wait its turn while its person is banned. A push service keeps an invitation's push
  * as long as the invitation says, and a message's for weeks. `send` stands in for `fetch` in tests.
  */
-export async function sendPushes(env: Env, pushes: Array<MessagePush | InvitationPush>, pushable: Pushable, send: typeof fetch = fetch): Promise<number[]> {
+export async function sendPushes(env: Env, pushes: Array<MessagePush | InvitationPush>, pushable: Pushable, send: typeof fetch = fetch): Promise<{ gone: number[]; delivered: number[]; failed: number }> {
   const push = await webPush(env);
-  if (!push.on) return [];
+  if (!push.on) return { gone: [], delivered: [], failed: 0 };
   const deliveries = pushes.flatMap((pushed) => {
     // Only an invitation's push has a time to live of its own.
     const invitation = "ttl" in pushed;
@@ -40,17 +40,29 @@ export async function sendPushes(env: Env, pushes: Array<MessagePush | Invitatio
     return pushed.deliveries.map((delivery) => ({ message: encodedPush(pushed.payload, delivery.badge, invitation), delivery, ttl }));
   });
   const gone: number[] = [];
+  const delivered: number[] = [];
+  let failed = 0;
   await eachAtMost(deliveries, PUSHES_AT_ONCE, async ({ message, delivery, ttl }) => {
-    if (!(await mayPush(pushable, delivery.subscriptionId))) return;
+    const may = await mayPush(pushable, delivery.subscriptionId);
+    if (may === null) {
+      failed++;
+      return;
+    }
+    if (!may) return;
     try {
       await deliver(message, delivery, ttl, push.keys, subjectOf(env), send);
     } catch (error) {
       if (!(error instanceof PushFailure)) throw error;
       if (error.gone) gone.push(delivery.subscriptionId);
-      else console.error(`Error in WebPush::Pool.deliver: ${error.message}`);
+      else {
+        console.error(`Error in WebPush::Pool.deliver: ${error.message}`);
+        failed++;
+      }
+      return;
     }
+    delivered.push(delivery.subscriptionId);
   });
-  return gone;
+  return { gone, delivered, failed };
 }
 
 /**
@@ -95,15 +107,16 @@ const subjectOf = (env: Env) => env.VAPID_SUBJECT?.trim() || DEFAULT_VAPID_SUBJE
 export type Pushable = (subscriptionId: number) => Promise<boolean>;
 
 /**
- * Whether `pushable` says subscription `id` may still have pushes, which fails closed: no when it can't
- * say, logging why.
+ * Whether `pushable` says subscription `id` may still have pushes, which fails closed: `null` when it
+ * can't say, logging why — an ask that failed says nothing of the push, and whoever sent it counts it
+ * among its failures, to be tried again, rather than as sent or refused.
  */
-async function mayPush(pushable: Pushable, id: number): Promise<boolean> {
+async function mayPush(pushable: Pushable, id: number): Promise<boolean | null> {
   try {
     return await pushable(id);
   } catch (error) {
     console.warn(`push authorization failed for subscription ${id}: ${error}`);
-    return false;
+    return null;
   }
 }
 

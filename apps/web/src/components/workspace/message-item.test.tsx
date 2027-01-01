@@ -519,7 +519,7 @@ describe("Edit a message", () => {
     expect(barNames()).toEqual(["👍Thumbs up", "👏Clapping", "👋Waving hand", "More reactions", "Reply in thread", "Edit", "More actions"]);
     await user.click(within(actionBar()).getByRole("button", { name: "More actions" }));
     const items = within(screen.getByRole("group", { name: "More actions" })).getAllByRole("button").map((item) => item.textContent);
-    expect(items).toEqual(["Quote", "Copy text", "Copy link", "Block Grace", "Report message", "Edit message", "Delete message"]);
+    expect(items).toEqual(["Quote", "Copy text", "Copy link", "Remind me…", "Block Grace", "Report message", "Edit message", "Delete message"]);
   });
 
   it("edits in place of the message, starting from its text, and Ctrl or Cmd+Enter saves", async () => {
@@ -647,6 +647,17 @@ describe("Message action bar", () => {
     await user.click(options);
     expect(options).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("group", { name: "Message actions" })).not.toBeInTheDocument();
+  });
+
+  it("opens Remind me through More actions on touch", async () => {
+    // The dialog asks what's waiting on the message as it opens.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ reminders: [] })));
+    const { user } = show(message());
+    const options = optionsOn("Hello");
+    await pressMoreAction(user, "Remind me…");
+    // The bar closes and the dialog takes its place.
+    expect(options).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("dialog", { name: "Remind me" })).toBeInTheDocument();
   });
 
   it("closes the actions after a reaction and hands focus to Message options", async () => {
@@ -996,7 +1007,7 @@ describe("More actions on a message", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent("More actions");
 
     await user.click(options);
-    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message"]);
+    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Remind me…", "Block Ada", "Report message"]);
     expect(within(moreActions()).getByRole("button", { name: "Quote" })).toHaveFocus();
     expect(options).toHaveClass("bg-hover");
     // The pointer leaving no longer closes the bar.
@@ -1014,19 +1025,19 @@ describe("More actions on a message", () => {
     withMouse();
     const { article, user } = show(message());
     await openMoreActions(user, article);
-    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Edit message", "Delete message"]);
+    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Remind me…", "Edit message", "Delete message"]);
     expect(within(moreActions()).getByRole("button", { name: "Delete message" })).toHaveClass("text-negative");
     cleanup();
 
     const file = show(fileMessage(), { me: grace, administrator: true });
     await openMoreActions(file.user, file.article);
-    expect(items()).toEqual(["Copy link", "Block Ada", "Report message", "Delete message"]);
+    expect(items()).toEqual(["Copy link", "Remind me…", "Block Ada", "Report message", "Delete message"]);
     cleanup();
 
     // A bot's cards can't be edited either, but their text can be quoted and copied.
     const cards = show(cardMessage(), { me: grace, administrator: true });
     await openMoreActions(cards.user, cards.article);
-    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message", "Delete message"]);
+    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Remind me…", "Block Ada", "Report message", "Delete message"]);
   });
 
   it("offers only Copy link on a join line, and Delete message to whoever can change it, as it says nothing of its author's", async () => {
@@ -1075,7 +1086,7 @@ describe("More actions on a message", () => {
     const blocked = show(message(), { me: grace, blocked: [ada.id] });
     await blocked.user.click(within(blocked.article).getByRole("button", { name: BLOCKED_MESSAGE }));
     await openMoreActions(blocked.user, screen.getByRole("article"));
-    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Unblock Ada", "Report message"]);
+    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Remind me…", "Unblock Ada", "Report message"]);
     await blocked.user.click(within(moreActions()).getByRole("button", { name: "Unblock Ada" }));
     expect(blocked.setBlocked).toHaveBeenCalledExactlyOnceWith(ada, false);
   });
@@ -1249,7 +1260,7 @@ describe("More actions on a message", () => {
     await user.click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
     expect(button).toHaveAttribute("aria-controls", moreActions().id);
-    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Edit message", "Delete message"]);
+    expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Remind me…", "Edit message", "Delete message"]);
     expect(within(moreActions()).getByRole("button", { name: "Quote" })).toHaveFocus();
 
     // Escape shuts it, handing focus back to its button, then the bar, handing it to Message options.

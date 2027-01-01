@@ -5,7 +5,7 @@ import {
   type Account,
   type DirectoryUser,
   type HangSounds,
-  type Me,
+  type Me, type Reminder,
   type RoomId,
   type SectionId,
   type ThemeName,
@@ -127,6 +127,9 @@ export function useSidebar(
   onAccountChanged: (account: Account) => void = () => {},
   onGone: (roomId: RoomId) => void = () => {},
   onInvitation: (change: InvitationsChange) => void = () => {},
+  onReminderDue: (reminder: Reminder) => void = () => {},
+  onReminderGone: (id: string) => void = () => {},
+  reloadReminders: () => void = () => {},
 ) {
   const [{ list, askAgain }, change] = useReducer(roomListReducer, NO_ROOM_LIST);
   const [active] = useState(activeStore);
@@ -265,6 +268,7 @@ export function useSidebar(
           if (!toldOf.you) signsIn(toldOf.theme ? withTheme(frame.you, heard.current.theme ?? null) : frame.you);
           else if (!toldOf.theme) signsIn(withTheme(heard.current, frame.you.theme ?? null));
           if (!toldOf.account) accountChanged(frame.account);
+          reloadReminders();
           return reload();
         case "room.saved":
           heardOf(frame.room.id);
@@ -341,6 +345,10 @@ export function useSidebar(
         }
         case "notification":
           return desktopApp()?.notify({ id: frame.id, title: frame.title, body: frame.body, path: frame.path });
+        case "reminder.due":
+          return onReminderDue(frame.reminder);
+        case "reminder.dismissed":
+          return onReminderGone(frame.id);
       }
     };
 

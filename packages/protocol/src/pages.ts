@@ -100,6 +100,9 @@ export const THREADS_PATH = "/threads";
 export const threadPath = (roomId: RoomId, parentId: string, replyId?: string) =>
   `/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(parentId)}` + (replyId === undefined ? "" : `/@${encodeURIComponent(replyId)}`);
 
+/** A message's permalink, as Campfire's `room_at_message_path` gives it, which opens its room. */
+export const messagePath = (roomId: RoomId, messageId: string) => `/rooms/${encodeURIComponent(roomId)}/@${encodeURIComponent(messageId)}`;
+
 /** A room's hang's link, as Copy hang link gives it, which opens the room and offers to join its hang. */
 export const hangPath = (roomId: RoomId) => `/rooms/${encodeURIComponent(roomId)}/hang`;
 

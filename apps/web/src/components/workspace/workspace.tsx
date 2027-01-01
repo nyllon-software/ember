@@ -19,6 +19,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { usePageShown } from "@/hooks/use-page-shown";
 import { useReleaseCheck } from "@/hooks/use-release-check";
 import { ReportingContext, type OpenReport, type ReportTarget } from "@/hooks/use-reporting";
+import { DismissReminder, dueReminderOf, useReminders } from "@/hooks/use-reminders";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { ThreadFollowBusContext } from "@/hooks/use-thread-follows";
 import { agentsToAsk, canAsk } from "@/lib/agents";
@@ -36,11 +37,12 @@ import { loadPage } from "@/lib/page";
 import { updateOf } from "@/lib/release-check";
 import { isQuietWelcome, markedUnread } from "@/lib/room-list";
 import { cn } from "@/lib/utils";
-import { afterNavigating, leave, messagePath, navigate, pageMark, roomPath, routeOf, THREADS_PATH, useHash, useRoute, useVisit, type Route } from "@/hooks/use-route";
+import { afterNavigating, leave, messagePath, navigate, pageMark, roomPath, routeOf, threadPath, THREADS_PATH, useHash, useRoute, useVisit, type Route } from "@/hooks/use-route";
 import { GetTheApp, useMacAppOffer } from "./get-the-app";
 import { HangsContext, joinsNoHang, NO_HANGS, type Hangs } from "./hang-button";
 import { MovedNotice } from "./moved-notice";
 import { KeyboardShortcutsDialog } from "./keyboard-shortcuts-dialog";
+import { ReminderNotice } from "./reminder-notice";
 import { NewDirectDialog, startedWithout } from "./new-direct-dialog";
 import { Notices } from "./notices";
 import { PageGrid } from "./page-grid";
@@ -306,6 +308,9 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
   // The people directory loads again whenever the sidebar does by itself, and follows whoever the
   // workspace socket says has changed.
   const directory = useDirectory();
+  // Reminders of theirs, which the workspace socket tells this tab about as each one comes due or is
+  // dismissed in another tab. Declared before the sidebar, whose socket hands it both.
+  const { reminders, announcedDue, cameDue, cameGone, dismiss: dismissReminder, load: reloadReminders } = useReminders();
   // The invitations into hangs that ring in this tab, as the workspace socket brings them and says they're answered.
   const [invitations, changeInvitations] = useReducer(invitationsReducer, NO_INVITATIONS);
   const {
@@ -323,7 +328,7 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
     threadsHeard,
     threadFollows,
     listsHeard,
-  } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations);
+  } = useSidebar(me, onSessionChanged, directory, accountHeard, shownRoomGone, changeInvitations, cameDue, cameGone, reloadReminders);
   const [drawerOpen, setDrawerOpen] = useState(false);
   // New direct message, while it's open, with the link that opened it, which gets focus back, or null
   // when its address did.
@@ -1285,6 +1290,25 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
               <RarePage show={({ HangBar }) => <HangBar hang={hang} room={hangRoom} meId={me.id} />} loading={null} onFailed={failed} />
             )}
           </PageGrid>
+          {/* The reminder that has come due, over whatever page it finds the person on, until they're done with it. */}
+          {(() => {
+            const dueReminder = dueReminderOf(reminders, announcedDue);
+            if (dueReminder === null) return null;
+            const reminderRoom = rooms?.find((candidate) => candidate.id === dueReminder.roomId);
+            const roomName = reminderRoom === undefined || reminderRoom.kind === "direct" ? null : (reminderRoom.name ?? null);
+            return (
+              <ReminderNotice
+                reminder={dueReminder}
+                roomName={roomName}
+                onOpen={() => {
+                  navigate(dueReminder.parentId === undefined ? messagePath(dueReminder.roomId, dueReminder.messageId) : threadPath(dueReminder.roomId, dueReminder.parentId, dueReminder.messageId));
+                  // The page may hold the person with unsaved changes, so it's done with only once they've gone there.
+                  afterNavigating(() => void dismissReminder(dueReminder.id));
+                }}
+                onDone={() => void dismissReminder(dueReminder.id)}
+              />
+            );
+          })()}
         </div>
       </DrawerOpen>
     </Sheet>
@@ -1301,7 +1325,8 @@ export function Workspace({ me, workspaceName, emailConfigured = true, onEmailCo
                     <BlockingContext value={blocking}>
                       <ReportingContext value={openReport}>
                         <PersonCardProvider me={me} rooms={rooms} onMessage={startDirectWith} onHang={hangWith}>
-                          {layout}
+                          <DismissReminder value={dismissReminder}>{layout}</DismissReminder>
+
                         </PersonCardProvider>
                       </ReportingContext>
                     </BlockingContext>

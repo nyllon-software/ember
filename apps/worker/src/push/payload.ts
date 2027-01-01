@@ -1,4 +1,4 @@
-import { threadPath, type PushData, type RoomId, type RoomKind } from "@ember/protocol";
+import { messagePath, threadPath, type PushData, type RoomId, type RoomKind } from "@ember/protocol";
 import { REPORTS_PATH, type ReportReason, type ReportSubject } from "@ember/protocol/reports";
 
 // What a push says, of a new message or of an invitation into a hang, for the service worker to show as it is.
@@ -15,6 +15,8 @@ export interface PushPayload {
   title: string;
   body: string;
   path: string;
+  /** Browser retries replace the same visible notification. */
+  tag?: string;
 }
 
 /** What a push says of the room its message is in, or its hang. */
@@ -28,6 +30,19 @@ export interface PushedRoom {
 export interface PushedReply {
   parentId: string;
   replyId: string;
+}
+
+/** A reminder that has come due, as its push keeps it. */
+export interface PushedReminder {
+  id: string;
+  roomId: RoomId;
+  messageId: string;
+  /** The message's parent, for a reply: the push opens the thread at the reply. */
+  parentId?: string | null;
+  /** Who wrote the message the reminder is of, named as they were when the reminder was set. */
+  creatorName: string;
+  /** The start of the message's plain text, as it read then. */
+  excerpt: string;
 }
 
 /**
@@ -78,12 +93,26 @@ export function reportPayload(reporterName: string, subjectName: string, subject
 }
 
 /**
+ * A reminder that has come due: titled "Reminder", reading the message's plain text as the reminder
+ * keeps it, or "<who> wrote" for a message that had no text, and opening the message — a reply's in
+ * its thread. A message that had a file keeps the file's name, which its plain text is.
+ */
+export function reminderPayload({ id, roomId, messageId, parentId, creatorName, excerpt }: PushedReminder): PushPayload {
+  return {
+    title: "Reminder",
+    tag: `reminder:${id}`,
+    body: excerpt === "" ? `${creatorName} wrote` : excerpt,
+    path: parentId ? threadPath(roomId, parentId, messageId) : messagePath(roomId, messageId),
+  };
+}
+
+/**
  * The push as the service worker reads it, with the count `badge` sets the app's badge to, in the order
  * and escaping Campfire's `encoded_message` writes it, which `JSON.stringify`'s match. Its icon is the
  * workspace's logo. An invitation into a hang says so after them, as no push of Campfire's does.
  */
-export const encodedPush = ({ title, body, path }: PushPayload, badge: number, invitation = false): string =>
-  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge, ...(invitation && { hang: true }) } satisfies PushData } });
+export const encodedPush = ({ title, body, path, tag }: PushPayload, badge: number, invitation = false): string =>
+  JSON.stringify({ title, options: { body, tag, icon: "/account/logo", data: { path, badge, ...(invitation && { hang: true }) } satisfies PushData } });
 
 const ELLIPSIS = "…";
 

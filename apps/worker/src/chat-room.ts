@@ -3053,7 +3053,7 @@ export class ChatRoom extends DurableObject<Env> {
 
   /** Sends `pushes` from the room, as `push` does those it sends itself. */
   private async sendOwnPushes(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
-    const gone = await sendPushes(this.env, pushes, (id) => workspace(this.env).pushable(id));
+    const { gone } = await sendPushes(this.env, pushes, (id) => workspace(this.env).pushable(id));
     if (gone.length === 0) return;
     await workspace(this.env)
       .forgetPushSubscriptions(gone)
