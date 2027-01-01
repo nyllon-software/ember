@@ -1,15 +1,16 @@
-import { useContext, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { RoomIconName, SidebarRoom } from "@ember/protocol";
-import { botMessagesPath, botSlackPath, type Bot, type BotRoom } from "@ember/protocol/bots";
+import { botMessagesPath, botSlackPath, type Bot, type BotRoom, type Command, type Commands } from "@ember/protocol/bots";
+import type { RoomId, UserId } from "@ember/protocol";
 import { useFlash } from "@/components/flash";
-import { Attachment, ChatBubbleEmpty, EditPencil, Internet, NavArrowRight, Plus } from "@/components/icons/iconoir";
+import { Attachment, ChatBubbleEmpty, EditPencil, Internet, NavArrowRight, Plus, Terminal, Trash } from "@/components/icons/iconoir";
 import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { TranslationButton } from "@/components/translation-button";
 import { PeopleContext, type People } from "@/hooks/use-directory";
 import { botSettingsPath, navigate, NEW_BOT_PATH, WORKSPACE_SETTINGS_PATH } from "@/hooks/use-route";
 import { useTitle } from "@/hooks/use-title";
-import { ApiError, fetchBots, isSignedOut } from "@/lib/api";
+import { ApiError, fetchBots, fetchCommands, isSignedOut, registerCommand, removeCommand, subscribeBotToMessages, unsubscribeBotFromMessages } from "@/lib/api";
 import { byName } from "@/lib/people";
 import { cn } from "@/lib/utils";
 import { roomNames } from "./agent-list";
@@ -39,6 +40,9 @@ type RoomIcons = ReadonlyMap<string, RoomIconName | null>;
 /** A row that opens to what's under it, as a bot's opens to its rooms and a room's to its commands. */
 const DISCLOSURE = "group flex min-w-0 cursor-pointer items-center gap-x-[1ch] text-start";
 
+/** A form's button, as New domain asks for one. */
+const BUTTON = "inline-flex min-h-11 items-center justify-center rounded-[9px] border bg-background px-3.5 py-2.5 font-medium disabled:opacity-50";
+
 /**
  * Sends anyone but an administrator to workspace settings with an alert, as the Custom CSS page does:
  * `sendAway` with why, and `failed` with an error, which goes to `onFailed` unless the server answered
@@ -65,13 +69,19 @@ export function useAdministratorsOnly(onFailed: (error: unknown) => void) {
  */
 export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onFailed: (error: unknown) => void }) {
   const [bots, setBots] = useState<Bot[] | null>(null);
+  const [commands, setCommands] = useState<Commands | null>(null);
+  // Why the commands couldn't be had, which keeps the bots, their addresses and their settings links
+  // from hiding behind them, said under the list until another ask for the commands answers.
+  const [commandsError, setCommandsError] = useState<unknown>(null);
   const people = useContext(PeopleContext);
   const icons = useMemo(() => iconsOf(rooms), [rooms]);
   const { failed } = useAdministratorsOnly(onFailed);
   useTitle("Chat bots");
+  const refresh = useRef(0);
 
   useEffect(() => {
     let stopped = false;
+    const request = refresh.current;
     fetchBots().then(
       (bots) => !stopped && setBots(bots),
       (error: unknown) => {
@@ -79,14 +89,35 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
         if (!stopped || isSignedOut(error)) failed(error);
       },
     );
+    fetchCommands().then(
+      (loaded) => !stopped && request === refresh.current && setCommands(loaded),
+      (error: unknown) => {
+        // The addresses below work without them, so why they didn't come is said under the list, as a
+        // session that's ended goes to sign in.
+        if (!stopped && request === refresh.current) isSignedOut(error) ? failed(error) : setCommandsError(error);
+      },
+    );
     return () => void (stopped = true);
   }, [failed]);
 
   const listed = bots && listedNow(bots, people);
+  // Reads the commands again, as saving one, taking one away or ticking a room changes them.
+  const commandsChanged = useCallback(() => {
+    const request = ++refresh.current;
+    fetchCommands().then(
+      (loaded) => {
+        if (request !== refresh.current) return;
+        setCommands(loaded);
+        setCommandsError(null);
+      },
+      (error: unknown) => request === refresh.current && !isSignedOut(error) && setCommandsError(error),
+    );
+  }, []);
+
   return (
     <SettingsPage back={WORKSPACE_SETTINGS_PATH}>
       {/* `.panel--wide`: 900px. Spaced as workspace settings' sections are. */}
-      <Panel aria-busy={bots === null} className="flex w-[900px] flex-col gap-6">
+      <Panel aria-busy={bots === null || commands === null} className="flex w-[900px] flex-col gap-6">
         {/*
           Add a chat bot ends the heading's row, as New room does in Rooms and permissions, with the
           explainer under both in lines short enough to read. On phones it follows the explainer, rather
@@ -102,6 +133,8 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
             Chat bots let other apps and services post in your rooms, and reply when people talk to them.
             Each room a bot is in has its own addresses: curl commands for posting a message or a file, and a URL that takes a Slack incoming webhook's payload.
             Give a bot a webhook URL, and Ember sends it every message that @mentions it or is sent to it in a DM, then posts whatever it answers within 30 seconds.
+            Register a command for a bot, and typing /name in a room it's in sends it what was typed, its answer posted as the bot.
+            Or set a room to send a bot every message written there, mention or no.
           </p>
           <PageLink
             href={NEW_BOT_PATH}
@@ -116,9 +149,17 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
         {listed && listed.length > 0 && (
           <menu aria-labelledby="chat-bots-heading" className="flex flex-col rounded-[10px] border bg-surface">
             {listed.map((bot) => (
-              <BotItem key={bot.id} bot={bot} icons={icons} />
+              <BotItem key={bot.id} bot={bot} icons={icons} commands={commands} onChanged={commandsChanged} />
             ))}
           </menu>
+        )}
+        {commandsError !== null && (
+          <p role="alert" className="flex flex-wrap items-center gap-x-3 px-1 text-[13px] leading-normal text-negative">
+            The workspace's commands couldn't be loaded.
+            <button type="button" onClick={commandsChanged} className="cursor-pointer font-semibold underline">
+              Try again
+            </button>
+          </p>
         )}
       </Panel>
     </SettingsPage>
@@ -137,9 +178,21 @@ const listedNow = (bots: Bot[], people: People) =>
 
 /**
  * A bot's row: its avatar, linking to its page, its name over the rooms it's in, and its edit link. The
- * name opens the bot to its rooms, unless it's in none, and shows them until it's clicked again.
+ * name opens the bot to its rooms, unless it's in none, and shows them until it's clicked again, and the commands it answers. The commands are null until they've loaded, or once they couldn't be, which shows neither tick nor command.
  */
-function BotItem({ bot, icons }: { bot: Bot; icons: RoomIcons }) {
+function BotItem({ bot, commands, onChanged, icons }: { bot: Bot; commands: Commands | null; onChanged: () => void; icons: RoomIcons }) {
+  const flash = useFlash();
+  // A tick that couldn't be saved is unticked again by the reading that answers, so why it didn't is said.
+  const ticked = async (roomId: RoomId, subscribed: boolean) => {
+    try {
+      if (subscribed) await subscribeBotToMessages(bot.id, roomId);
+      else await unsubscribeBotFromMessages(bot.id, roomId);
+      onChanged();
+    } catch (error) {
+      flash("alert", error instanceof ApiError ? error.message : "That couldn't be saved");
+    }
+  };
+  const itsRooms = new Set((commands?.subscriptions ?? []).filter(({ botId }) => botId === bot.id).map(({ roomId }) => roomId));
   const [open, setOpen] = useState(false);
   const nameId = useId();
   const roomsNamedId = useId();
@@ -182,10 +235,11 @@ function BotItem({ bot, icons }: { bot: Bot; icons: RoomIcons }) {
       {open && (
         <ul id={roomsId} aria-label={`Rooms for ${bot.name}`} className="flex flex-col rounded-[10px] border bg-background">
           {bot.rooms.map((room) => (
-            <RoomItem key={room.id} room={room} icon={icons.get(room.id) ?? null} bot={bot} startsOpen={bot.rooms.length === 1} />
+            <RoomItem key={room.id} room={room} icon={icons.get(room.id) ?? null} bot={bot} startsOpen={bot.rooms.length === 1} listening={commands && itsRooms.has(room.id)} onTick={ticked} />
           ))}
         </ul>
       )}
+      {(open || bot.rooms.length === 0) && <BotCommands bot={bot} commands={(commands?.commands ?? []).filter(({ bot: { id } }) => id === bot.id)} onChanged={onChanged} />}
     </li>
   );
 }
@@ -195,7 +249,7 @@ function BotItem({ bot, icons }: { bot: Bot; icons: RoomIcons }) {
  * post to the room as `bot`, and its Slack-compatible webhook, in a group named for the room. A bot's only
  * room starts open, as there's no other to choose.
  */
-function RoomItem({ room, icon, bot, startsOpen }: { room: BotRoom; icon: RoomIconName | null; bot: Bot; startsOpen: boolean }) {
+function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: BotRoom; icon: RoomIconName | null; bot: Bot; startsOpen: boolean; listening: boolean | null; onTick: (roomId: RoomId, subscribed: boolean) => void }) {
   const [open, setOpen] = useState(startsOpen);
   const commandsId = useId();
   return (
@@ -214,6 +268,18 @@ function RoomItem({ room, icon, bot, startsOpen }: { room: BotRoom; icon: RoomIc
       {open && (
         <div id={commandsId} role="group" aria-label={room.name} className="flex min-w-0 flex-col gap-4 px-[1.5ch] pt-1 pb-4">
           <PostingCommands room={room} bot={bot} />
+      <label className="flex min-h-[24px] cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted touch:min-h-11">
+        <input
+          type="checkbox"
+          disabled={listening === null}
+          checked={listening ?? false}
+          onChange={(event) => onTick(room.id, event.target.checked)}
+          className="m-0 size-4 flex-none cursor-pointer accent-foreground"
+        />
+        <span>
+          Send it <strong className="font-semibold text-message-ink">every message</strong> posted here, mention or no
+        </span>
+      </label>
         </div>
       )}
     </li>
@@ -309,4 +375,86 @@ function Command({ icon, title, command, copyLabel, children }: { icon: ReactNod
 /** The part of a command to change before running it, as code. */
 function Placeholder({ children }: { children: ReactNode }) {
   return <code className="rounded-[4px] bg-foreground/8 px-1 font-mono text-[0.9em] text-foreground">{children}</code>;
+}
+
+/**
+ * The commands registered for `bot`, each with a button that takes it away, and the form that registers
+ * another: its name, which typing finds without its case, and what it's for, which the composer's menu
+ * says. A name the workspace has given another bot already is refused, as the server keeps the names
+ * apart.
+ */
+function BotCommands({ bot, commands, onChanged }: { bot: Bot; commands: Command[]; onChanged: () => void }) {
+  const flash = useFlash();
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [saving, setSaving] = useState(false);
+  const said = (error: unknown, otherwise: string) => flash("alert", error instanceof ApiError ? error.message : otherwise);
+
+  const registered = async (event: FormEvent) => {
+    event.preventDefault();
+    if (saving || name.trim() === "") return;
+    setSaving(true);
+    try {
+      await registerCommand({ botId: bot.id, name, ...(description.trim() !== "" && { description: description.trim() }) });
+      setName("");
+      setDescription("");
+      onChanged();
+    } catch (error) {
+      said(error, "That command couldn't be registered");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const forgot = async (command: Command) => {
+    try {
+      await removeCommand(command.id);
+      onChanged();
+    } catch (error) {
+      said(error, "That command couldn't be taken away");
+    }
+  };
+
+  return (
+    <section aria-label="Commands" className="flex flex-col gap-y-3">
+      <h2 className="text-[15px] font-semibold text-message-ink">Commands</h2>
+      {commands.map((command) => (
+        <div key={command.id} className="flex items-center gap-x-[1ch]">
+          <Terminal className="size-5 flex-none opacity-70" />
+          <div className="min-w-0">
+            <div className="truncate text-[14px] leading-5">
+              <strong>/{command.name}</strong>
+            </div>
+            {command.description !== null && <div className="truncate text-[13px] leading-[18px] text-muted-foreground">{command.description}</div>}
+          </div>
+          <button type="button" onClick={() => void forgot(command)} className={cn(ROUND_BUTTON, "ms-auto")}>
+            <Trash className="size-[1.3em]" />
+            <span className="sr-only">Forget /{command.name}</span>
+          </button>
+        </div>
+      ))}
+      <form onSubmit={(event) => void registered(event)} className="flex flex-wrap items-center gap-x-[1ch] gap-y-2">
+        <input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          aria-label={`A command's name for ${bot.name}`}
+          placeholder="/deploy"
+          className={cn(INPUT, "min-w-0 grow basis-40")}
+        />
+        <input
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          aria-label={`What ${bot.name}'s command is for`}
+          placeholder="What it's for"
+          className={cn(INPUT, "min-w-0 grow basis-40")}
+        />
+        <button type="submit" disabled={saving || name.trim() === ""} className={cn(BUTTON, "touch:min-h-11")}>
+          Register
+        </button>
+      </form>
+      <p className="max-w-prose text-[13px] leading-[18px] text-muted-foreground">
+        Typing a command's name in a room {bot.name} is in sends it what was typed after it, and what it answers is posted as the bot.
+      </p>
+    </section>
+  );
 }

@@ -16,6 +16,7 @@ const ask = (messageId: string, { bot = SCOUT, threadId }: { bot?: UserId; threa
   author: { id: "ada" as UserId, name: "Ada" },
   roomName: "general",
   botId: bot,
+  subscribed: false,
   ...(threadId !== undefined && { threadId }),
   listening: true,
 });

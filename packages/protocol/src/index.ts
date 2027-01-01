@@ -2301,6 +2301,15 @@ export type ClientFrame =
    * makes up.
    */
   | { type: "card.click"; clickId: string; messageId: string; actionId: string; blockId?: string; value?: string }
+  /**
+   * A slash command typed in the room: `name` as it's kept (`commandNameOf`), without the "/" and
+   * lowercased, and `text`, whatever was typed after it. It goes on the room's own socket, as a
+   * `card.click` does, rather than a route of its own: the socket is who the room has let in, so the
+   * sender's being in the room and no ban blocking them are the checks every change here gets, and the
+   * room answers `command.ran`, or an `error`, with `commandId`, which the tab makes up, while the bot's
+   * answer reaches the room as any message of its does.
+   */
+  | { type: "command.run"; commandId: string; name: string; text: string }
   | { type: "ping" };
 
 /**
@@ -2386,6 +2395,8 @@ export type ServerFrame =
   | { type: "thread.history"; parentId: string; before: string; messages: Message[]; hasMore: boolean }
   /** Answers card.click once the bot has answered the click: what it does to the room, if anything, comes as any change does. */
   | { type: "card.clicked"; clickId: string }
+  /** Answers command.run once the bot has answered the command: the bot's answer comes as any message of its does. */
+  | { type: "command.ran"; commandId: string }
   /**
    * A message only this socket's person sees, new, or changed in place, by its id, as a call's card is
    * once it's answered. Those that still wait come again with a welcome, `resumed` or `thread.opened`.
@@ -2405,7 +2416,7 @@ export type ServerFrame =
    * click. `rewrite` says the room won't take a message for what it says, as one with a word Blocked words
    * keeps out, which is its writer's to change and send again.
    */
-  | { type: "error"; message: string; clientMessageId?: string; clientMessageIds?: string[]; scheduledId?: string; clickId?: string; failed?: ClientFrame["type"]; rewrite?: true }
+  | { type: "error"; message: string; clientMessageId?: string; clientMessageIds?: string[]; scheduledId?: string; clickId?: string; commandId?: string; failed?: ClientFrame["type"]; rewrite?: true }
   | { type: "pong" };
 
 /**
@@ -2634,6 +2645,8 @@ export const MESSAGE_TOO_LONG = `Messages can be up to ${MAX_MESSAGE_LENGTH.toLo
 export const isMessageTooLong = (plainText: string) => plainText.length > MAX_MESSAGE_LENGTH;
 /** The most characters of markup a message can arrive as: room for the longest message, formatted. */
 export const MAX_MESSAGE_HTML_LENGTH = 100_000;
+/** What the room says of a command with more typed after it than a frame takes, which the app says itself rather than send one. */
+export const COMMAND_TOO_LONG = `Commands can be up to ${MAX_MESSAGE_HTML_LENGTH.toLocaleString("en-US")} characters.`;
 /** As long as Campfire's `boosts.content` column can be (`limit: 16`, db/schema.rb). */
 export const MAX_BOOST_LENGTH = 16;
 /**
@@ -2685,6 +2698,20 @@ export const MAX_BIO_LENGTH = 200;
  * of its history for everyone in it.
  */
 export const MAX_USER_NAME_LENGTH = 100;
+/** The longest name a slash command can have, where Slack's is 32. */
+export const MAX_COMMAND_NAME_LENGTH = 32;
+/** The slash prompt stays open for any part of a command name, including the empty prefix. */
+export const endsCommandName = (typed: string) => /[^a-z0-9_-]/i.test(typed);
+
+/**
+ * A command's name as it's kept: without the leading "/" typing it has, and lowercased, as Slack keeps
+ * its commands' names. Null unless the rest is 1 to `MAX_COMMAND_NAME_LENGTH` letters, numbers, dashes
+ * and underscores, which is all a name can be once it's one case.
+ */
+export function commandNameOf(given: string): string | null {
+  const name = given.trim().replace(/^\//, "").toLowerCase();
+  return name.length > 0 && name.length <= MAX_COMMAND_NAME_LENGTH && !endsCommandName(name) ? name : null;
+}
 /** No deliverable address is longer (RFC 5321's path limit). */
 export const MAX_EMAIL_ADDRESS_LENGTH = 254;
 export const NAME_TOO_LONG = `Name must be at most ${MAX_USER_NAME_LENGTH} characters`;
@@ -2906,6 +2933,13 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       if (f.value !== undefined && !isActionValue(f.value)) return null;
       const { blockId, value } = f;
       return { type: f.type, clickId: f.clickId, messageId: f.messageId, actionId: f.actionId, ...(blockId !== undefined && { blockId }), ...(value !== undefined && { value }) };
+    }
+    case "command.run": {
+      if (!id(f.commandId)) return null;
+      const name = commandNameOf(typeof f.name === "string" ? f.name : "");
+      // Whatever was typed after the command goes as it was typed, its spaces at either end spared, as Slack sends `text`.
+      const text = typeof f.text === "string" && f.text.length <= MAX_MESSAGE_HTML_LENGTH ? f.text.trim() : null;
+      return name && text !== null ? { type: f.type, commandId: f.commandId, name, text } : null;
     }
     case "typing.start":
     case "typing.stop":

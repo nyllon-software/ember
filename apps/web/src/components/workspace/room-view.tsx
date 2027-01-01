@@ -101,7 +101,7 @@ export function RoomView({
   onGone,
   ref,
 }: Props) {
-  const { state, frames, postMessage, postFiles, typing, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack } = useRoom(room.id, me, onSessionChanged, messageId);
+  const { state, frames, postMessage, postFiles, typing, runCommand, loadOlder, loadNewer, jump, messageActions, scheduling, dismissNotice, givenBack } = useRoom(room.id, me, onSessionChanged, messageId);
   const threadFollows = useRoomThreadFollows(room, me.id, state.connections, onFailed);
   // Schedule for later, in the room's composer and its thread's, each saying when a message it schedules will be sent.
   const flash = useFlash();
@@ -211,6 +211,7 @@ export function RoomView({
               autoFocus={threadId === undefined}
               onSend={postMessage}
               onSendFiles={postFiles}
+              onRunCommand={runCommand}
               onTyping={typing}
               onEditLastMessage={editLastMessage}
               commands={slash.commands}

@@ -546,6 +546,7 @@ function applyFrame(state: RoomState, frame: ServerFrame, now: number): RoomStat
     case "thread.opened":
     case "thread.history":
     case "card.clicked":
+    case "command.ran":
     case "pong":
       return state;
   }
